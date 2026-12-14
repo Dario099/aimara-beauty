@@ -661,7 +661,7 @@ export default function TiendaAimaraBeauty() {
 
       {/* Pie de página */}
       <footer className="mt-16 border-t border-[#D5BEA5]/60 bg-[#F5EFE8] py-8 text-center font-sans text-xs text-[#96644B]/75">
-        <p>© {new Date().getFullYear()} AIMARA BEAUTY · Todos los derechos reservados</p>
+        <p>© 2026 AIMARA BEAUTY · Todos los derechos reservados</p>
         <a
           href="/admin/login"
           className="mt-2 inline-block text-[11px] text-[#96644B]/50 hover:text-[#96644B]"
