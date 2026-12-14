@@ -2,7 +2,6 @@ import { NextResponse } from 'next/server';
 import { getAdminClient } from '@/lib/supabase';
 
 
-
 /**
  * Devuelve SOLO un booleano: ¿hay al menos `cantidad` unidades?
  * Nunca devuelve el stock real. Recomendado: limitar peticiones por IP
