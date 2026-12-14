@@ -1,69 +1,674 @@
-import Image from "next/image";
+'use client';
 
-export default function Home() {
+import { useEffect, useMemo, useState } from 'react';
+import { createClient } from '@supabase/supabase-js';
+import {
+  useCarrito,
+  resumen,
+  precioVigente,
+  MENSAJE_TOPE,
+} from '@/store/cart';
+import {
+  ConfirmacionPedido,
+  type ResumenPedido,
+} from '@/components/checkout/ConfirmacionPedido';
+
+type ProductoPublico = {
+  id: string;
+  sku_referencia: string;
+  nombre: string;
+  descripcion: string | null;
+  categoria: string;
+  precio: number;
+  precio_promocion: number | null;
+  es_promocion: boolean;
+  imagen_url: string | null;
+  disponible: boolean;
+};
+
+type DatosCliente = {
+  cedula: string;
+  nombre_completo: string;
+  email: string;
+  telefono: string;
+  departamento: string;
+  ciudad: string;
+  direccion: string;
+};
+
+const supabase = createClient(
+  process.env.NEXT_PUBLIC_SUPABASE_URL!,
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+);
+
+const cop = (n: number) => `$${Math.round(n).toLocaleString('es-CO')} COP`;
+
+export default function TiendaAimaraBeauty() {
+  const [mounted, setMounted] = useState(false);
+  const [productos, setProductos] = useState<ProductoPublico[]>([]);
+  const [categorias, setCategorias] = useState<string[]>(['Todos']);
+  const [categoriaActiva, setCategoriaActiva] = useState('Todos');
+  const [busqueda, setBusqueda] = useState('');
+  const [cargando, setCargando] = useState(true);
+  const [errorCarga, setErrorCarga] = useState<string | null>(null);
+
+  const [carritoAbierto, setCarritoAbierto] = useState(false);
+  const [pasoCheckout, setPasoCheckout] = useState<'carrito' | 'datos'>('carrito');
+  const [avisoStock, setAvisoStock] = useState<string | null>(null);
+  const [agregandoSku, setAgregandoSku] = useState<string | null>(null);
+
+  const [cliente, setCliente] = useState<DatosCliente>({
+    cedula: '',
+    nombre_completo: '',
+    email: '',
+    telefono: '',
+    departamento: '',
+    ciudad: '',
+    direccion: '',
+  });
+  const [enviandoPedido, setEnviandoPedido] = useState(false);
+  const [errorCheckout, setErrorCheckout] = useState<string | null>(null);
+  const [pedidoConfirmado, setPedidoConfirmado] = useState<ResumenPedido | null>(null);
+
+  const { items, agregar, cambiarCantidad, quitar, vaciar } = useCarrito();
+
+  useEffect(() => {
+    setMounted(true);
+
+    async function cargarCatalogo() {
+      setCargando(true);
+      setErrorCarga(null);
+
+      const [{ data: prods, error: errProds }, { data: cats }] = await Promise.all([
+        supabase
+          .from('catalogo_publico')
+          .select(
+            'id, sku_referencia, nombre, descripcion, categoria, precio, precio_promocion, es_promocion, imagen_url, disponible'
+          )
+          .order('nombre', { ascending: true }),
+        supabase.from('categories').select('nombre').order('nombre', { ascending: true }),
+      ]);
+
+      if (errProds) {
+        setErrorCarga('No fue posible cargar el catálogo en este momento.');
+      } else {
+        setProductos((prods as ProductoPublico[]) ?? []);
+      }
+
+      if (cats && cats.length > 0) {
+        setCategorias(['Todos', ...cats.map((c: { nombre: string }) => c.nombre)]);
+      } else if (prods && prods.length > 0) {
+        const unicas = Array.from(new Set(prods.map((p: ProductoPublico) => p.categoria)));
+        setCategorias(['Todos', ...unicas]);
+      }
+
+      setCargando(false);
+    }
+
+    cargarCatalogo();
+  }, []);
+
+  const productosFiltrados = useMemo(() => {
+    return productos.filter((p) => {
+      const coincideCat =
+        categoriaActiva === 'Todos' || p.categoria === categoriaActiva;
+      const q = busqueda.trim().toLowerCase();
+      const coincideBusqueda =
+        !q ||
+        p.nombre.toLowerCase().includes(q) ||
+        (p.descripcion ?? '').toLowerCase().includes(q) ||
+        p.sku_referencia.toLowerCase().includes(q);
+      return coincideCat && coincideBusqueda;
+    });
+  }, [productos, categoriaActiva, busqueda]);
+
+  const totalUnidades = mounted
+    ? items.reduce((acc, item) => acc + item.cantidad, 0)
+    : 0;
+  const { subtotal, ahorro } = mounted ? resumen(items) : { subtotal: 0, ahorro: 0 };
+
+  async function manejarAgregar(p: ProductoPublico) {
+    setAvisoStock(null);
+    setAgregandoSku(p.sku_referencia);
+    try {
+      const resultado = await agregar({
+        sku: p.sku_referencia,
+        nombre: p.nombre,
+        precio: Number(p.precio),
+        precio_promocion: p.precio_promocion ? Number(p.precio_promocion) : null,
+        es_promocion: p.es_promocion,
+        imagen_url: p.imagen_url,
+      });
+
+      if (resultado === 'tope') {
+        setAvisoStock(MENSAJE_TOPE);
+      } else {
+        setCarritoAbierto(true);
+        setPasoCheckout('carrito');
+      }
+    } finally {
+      setAgregandoSku(null);
+    }
+  }
+
+  async function manejarCambioCantidad(sku: string, nuevaCantidad: number) {
+    setAvisoStock(null);
+    const resultado = await cambiarCantidad(sku, nuevaCantidad);
+    if (resultado === 'tope') {
+      setAvisoStock(MENSAJE_TOPE);
+    }
+  }
+
+  async function manejarConfirmarPedido(e: React.FormEvent) {
+    e.preventDefault();
+    setErrorCheckout(null);
+
+    if (!/^[0-9]{6,10}$/.test(cliente.cedula.trim())) {
+      setErrorCheckout('Ingresa una cédula válida (entre 6 y 10 dígitos sin puntos).');
+      return;
+    }
+
+    if (items.length === 0) {
+      setErrorCheckout('Tu bolsa está vacía.');
+      return;
+    }
+
+    setEnviandoPedido(true);
+    try {
+      const res = await fetch('/api/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cliente: {
+            cedula: cliente.cedula.trim(),
+            nombre_completo: cliente.nombre_completo.trim(),
+            email: cliente.email.trim(),
+            telefono: cliente.telefono.trim(),
+            departamento: cliente.departamento.trim(),
+            ciudad: cliente.ciudad.trim(),
+            direccion: cliente.direccion.trim(),
+          },
+          items: items.map((i) => ({
+            sku: i.sku,
+            cantidad: i.cantidad,
+          })),
+        }),
+      });
+
+      const data = await res.json();
+
+      if (!res.ok) {
+        setErrorCheckout(
+          data?.error || data?.message || 'No se pudo registrar el pedido. Verifica tus datos.'
+        );
+        return;
+      }
+
+      const resumenFinal: ResumenPedido = data.pedido ?? data;
+      vaciar();
+      setCarritoAbierto(false);
+      setPasoCheckout('carrito');
+      setPedidoConfirmado(resumenFinal);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch {
+      setErrorCheckout('Error de conexión al registrar tu pedido. Intenta nuevamente.');
+    } finally {
+      setEnviandoPedido(false);
+    }
+  }
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
+    <div className="min-h-screen bg-[#FAF7F4] text-[#96644B]">
+      {/* Barra superior */}
+      <header className="sticky top-0 z-30 border-b border-[#D5BEA5]/60 bg-[#F5EFE8]/95 backdrop-blur">
+        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4 sm:px-6">
+          <div>
+            <span className="font-serif text-2xl tracking-[0.2em] text-[#96644B]">
+              AIMARA BEAUTY
+            </span>
+            <p className="text-[11px] uppercase tracking-[0.25em] text-[#B28284]">
+              Makeup &amp; Skincare
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setCarritoAbierto(true);
+              setPasoCheckout('carrito');
+            }}
+            className="relative rounded-full border border-[#B89274] bg-white px-5 py-2.5 font-sans text-sm font-medium text-[#96644B] transition hover:bg-[#96644B] hover:text-white"
           >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
+            Mi Bolsa ({totalUnidades})
+          </button>
         </div>
-      </main>
+      </header>
+
+      {/* Aviso flotante de disponibilidad máxima */}
+      {avisoStock && (
+        <div className="fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-full bg-[#96644B] px-6 py-3 text-center font-sans text-sm text-white shadow-lg">
+          {avisoStock}
+        </div>
+      )}
+
+      {/* Confirmación tras completar el checkout */}
+      {pedidoConfirmado ? (
+        <main className="mx-auto max-w-4xl px-4 py-12 sm:px-6">
+          <ConfirmacionPedido pedido={pedidoConfirmado} />
+          <div className="mt-8 text-center">
+            <button
+              type="button"
+              onClick={() => setPedidoConfirmado(null)}
+              className="rounded-full border border-[#B89274] px-6 py-2.5 font-sans text-sm text-[#96644B] hover:bg-[#F5EFE8]"
+            >
+              Volver al catálogo
+            </button>
+          </div>
+        </main>
+      ) : (
+        <>
+          {/* Portada Hero */}
+          <section className="border-b border-[#D5BEA5]/50 bg-[#F5EFE8] px-4 py-14 text-center sm:px-6">
+            <div className="mx-auto max-w-2xl">
+              <p className="text-xs uppercase tracking-[0.35em] text-[#B28284]">
+                Colección Oficial
+              </p>
+              <h1 className="mt-3 font-serif text-4xl leading-tight text-[#96644B] sm:text-5xl">
+                Realza tu belleza natural con fórmulas seleccionadas
+              </h1>
+              <p className="mt-4 font-sans text-sm leading-relaxed text-[#96644B]/80 sm:text-base">
+                Explora nuestros esenciales de maquillaje y cuidado facial. Haz tu pedido
+                en línea y coordina el pago directamente con nuestras asesoras.
+              </p>
+              <a
+                href="#catalogo"
+                className="mt-7 inline-block rounded-full bg-[#96644B] px-8 py-3 font-sans text-sm font-medium text-white transition hover:bg-[#B89274]"
+              >
+                Explorar catálogo
+              </a>
+            </div>
+          </section>
+
+          {/* Catálogo */}
+          <main id="catalogo" className="mx-auto max-w-6xl px-4 py-12 sm:px-6">
+            {/* Filtros y buscador */}
+            <div className="mb-8 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-wrap gap-2">
+                {categorias.map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setCategoriaActiva(cat)}
+                    className={`rounded-full px-5 py-2 font-sans text-sm transition ${
+                      categoriaActiva === cat
+                        ? 'bg-[#96644B] text-white'
+                        : 'border border-[#D5BEA5] bg-white text-[#96644B] hover:bg-[#F5EFE8]'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+
+              <input
+                type="search"
+                value={busqueda}
+                onChange={(e) => setBusqueda(e.target.value)}
+                placeholder="Buscar producto o referencia..."
+                className="w-full rounded-full border border-[#D5BEA5] bg-white px-4 py-2 font-sans text-sm text-[#96644B] placeholder-[#96644B]/50 focus:border-[#96644B] focus:outline-none sm:w-72"
+              />
+            </div>
+
+            {cargando ? (
+              <div className="py-16 text-center font-sans text-sm text-[#96644B]/70">
+                Cargando productos de AIMARA BEAUTY...
+              </div>
+            ) : errorCarga ? (
+              <div className="rounded-2xl border border-[#B28284]/40 bg-[#F5EFE8] p-6 text-center font-sans text-sm">
+                {errorCarga}
+              </div>
+            ) : productosFiltrados.length === 0 ? (
+              <div className="rounded-2xl border border-[#D5BEA5]/50 bg-[#F5EFE8] p-10 text-center font-sans text-sm">
+                No encontramos productos con ese filtro.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
+                {productosFiltrados.map((p) => {
+                  const tienePromo = p.es_promocion && p.precio_promocion !== null;
+                  const precioFinal = tienePromo ? Number(p.precio_promocion) : Number(p.precio);
+
+                  return (
+                    <article
+                      key={p.id}
+                      className="flex flex-col overflow-hidden rounded-3xl border border-[#D5BEA5]/60 bg-white shadow-sm transition hover:shadow-md"
+                    >
+                      <div className="relative aspect-[4/3] w-full bg-[#F5EFE8]">
+                        {p.imagen_url ? (
+                          <img
+                            src={p.imagen_url}
+                            alt={p.nombre}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <div className="flex h-full w-full flex-col items-center justify-center p-4 text-center">
+                            <span className="font-serif text-xl tracking-[0.2em] text-[#B89274]">
+                              AIMARA
+                            </span>
+                            <span className="mt-1 text-[11px] uppercase tracking-widest text-[#96644B]/60">
+                              {p.categoria}
+                            </span>
+                          </div>
+                        )}
+
+                        {tienePromo && (
+                          <span className="absolute left-3 top-3 rounded-full bg-[#B28284] px-3 py-1 font-sans text-xs font-medium text-white">
+                            Promoción
+                          </span>
+                        )}
+
+                        {!p.disponible && (
+                          <span className="absolute right-3 top-3 rounded-full bg-[#96644B]/90 px-3 py-1 font-sans text-xs text-white">
+                            Agotado
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-1 flex-col justify-between p-6">
+                        <div>
+                          <div className="flex items-center justify-between text-xs text-[#B28284]">
+                            <span className="uppercase tracking-wider">{p.categoria}</span>
+                            <span>Ref. {p.sku_referencia}</span>
+                          </div>
+                          <h2 className="mt-2 font-serif text-xl text-[#96644B]">{p.nombre}</h2>
+                          {p.descripcion && (
+                            <p className="mt-2 line-clamp-2 font-sans text-sm text-[#96644B]/75">
+                              {p.descripcion}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="mt-6">
+                          <div className="flex items-baseline gap-2">
+                            <span className="font-sans text-lg font-semibold text-[#96644B]">
+                              {cop(precioFinal)}
+                            </span>
+                            {tienePromo && (
+                              <span className="font-sans text-xs text-[#96644B]/50 line-through">
+                                {cop(Number(p.precio))}
+                              </span>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={!p.disponible || agregandoSku === p.sku_referencia}
+                            onClick={() => manejarAgregar(p)}
+                            className="mt-4 w-full rounded-full bg-[#96644B] px-5 py-2.5 font-sans text-sm font-medium text-white transition hover:bg-[#B89274] disabled:cursor-not-allowed disabled:bg-[#D5BEA5]"
+                          >
+                            {!p.disponible
+                              ? 'Sin disponibilidad'
+                              : agregandoSku === p.sku_referencia
+                              ? 'Verificando...'
+                              : 'Agregar a mi bolsa'}
+                          </button>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </main>
+        </>
+      )}
+
+      {/* Panel lateral del carrito y checkout */}
+      {carritoAbierto && (
+        <div className="fixed inset-0 z-40 flex justify-end bg-black/40 backdrop-blur-xs">
+          <div className="flex h-full w-full max-w-md flex-col bg-[#FAF7F4] p-6 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#D5BEA5] pb-4">
+              <h2 className="font-serif text-2xl text-[#96644B]">
+                {pasoCheckout === 'carrito' ? 'Tu Bolsa' : 'Datos de Envío'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setCarritoAbierto(false)}
+                className="rounded-full px-3 py-1 font-sans text-sm text-[#96644B] hover:bg-[#F5EFE8]"
+              >
+                Cerrar ✕
+              </button>
+            </div>
+
+            {pasoCheckout === 'carrito' ? (
+              <>
+                <div className="flex-1 space-y-4 overflow-y-auto py-4">
+                  {items.length === 0 ? (
+                    <p className="py-12 text-center font-sans text-sm text-[#96644B]/70">
+                      Aún no has agregado productos a tu bolsa.
+                    </p>
+                  ) : (
+                    items.map((item) => (
+                      <div
+                        key={item.sku}
+                        className="flex items-center justify-between gap-3 rounded-2xl border border-[#D5BEA5]/60 bg-white p-4"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate font-serif text-base text-[#96644B]">
+                            {item.nombre}
+                          </p>
+                          <p className="font-sans text-xs text-[#B28284]">
+                            {cop(precioVigente(item))} c/u · Ref. {item.sku}
+                          </p>
+
+                          <div className="mt-2 flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                manejarCambioCantidad(item.sku, item.cantidad - 1)
+                              }
+                              className="h-7 w-7 rounded-full border border-[#D5BEA5] text-sm hover:bg-[#F5EFE8]"
+                            >
+                              -
+                            </button>
+                            <span className="w-6 text-center font-sans text-sm">
+                              {item.cantidad}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                manejarCambioCantidad(item.sku, item.cantidad + 1)
+                              }
+                              className="h-7 w-7 rounded-full border border-[#D5BEA5] text-sm hover:bg-[#F5EFE8]"
+                            >
+                              +
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => quitar(item.sku)}
+                              className="ml-2 font-sans text-xs text-[#B28284] underline"
+                            >
+                              Quitar
+                            </button>
+                          </div>
+                        </div>
+
+                        <p className="whitespace-nowrap font-sans text-sm font-semibold text-[#96644B]">
+                          {cop(precioVigente(item) * item.cantidad)}
+                        </p>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                {items.length > 0 && (
+                  <div className="border-t border-[#D5BEA5] pt-4 font-sans text-sm">
+                    {ahorro > 0 && (
+                      <div className="mb-1 flex justify-between text-[#B28284]">
+                        <span>Ahorro en promociones</span>
+                        <span>-{cop(ahorro)}</span>
+                      </div>
+                    )}
+                    <div className="flex justify-between text-base font-semibold text-[#96644B]">
+                      <span>Subtotal</span>
+                      <span>{cop(subtotal)}</span>
+                    </div>
+                    <p className="mt-1 text-xs text-[#96644B]/70">
+                      El costo de envío se calcula al confirmar tus datos.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setErrorCheckout(null);
+                        setPasoCheckout('datos');
+                      }}
+                      className="mt-4 w-full rounded-full bg-[#96644B] py-3 font-medium text-white transition hover:bg-[#B89274]"
+                    >
+                      Continuar con el pedido
+                    </button>
+                  </div>
+                )}
+              </>
+            ) : (
+              <form
+                onSubmit={manejarConfirmarPedido}
+                className="flex flex-1 flex-col justify-between overflow-y-auto py-4 font-sans text-sm"
+              >
+                <div className="space-y-3">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium">Nombre completo *</label>
+                    <input
+                      required
+                      type="text"
+                      value={cliente.nombre_completo}
+                      onChange={(e) =>
+                        setCliente({ ...cliente, nombre_completo: e.target.value })
+                      }
+                      className="w-full rounded-xl border border-[#D5BEA5] bg-white px-3 py-2 focus:border-[#96644B] focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs font-medium">
+                      Cédula (6 a 10 dígitos) *
+                    </label>
+                    <input
+                      required
+                      type="text"
+                      inputMode="numeric"
+                      value={cliente.cedula}
+                      onChange={(e) =>
+                        setCliente({ ...cliente, cedula: e.target.value })
+                      }
+                      className="w-full rounded-xl border border-[#D5BEA5] bg-white px-3 py-2 focus:border-[#96644B] focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-xs font-medium">WhatsApp / Celular *</label>
+                      <input
+                        required
+                        type="tel"
+                        value={cliente.telefono}
+                        onChange={(e) =>
+                          setCliente({ ...cliente, telefono: e.target.value })
+                        }
+                        className="w-full rounded-xl border border-[#D5BEA5] bg-white px-3 py-2 focus:border-[#96644B] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium">Correo electrónico *</label>
+                      <input
+                        required
+                        type="email"
+                        value={cliente.email}
+                        onChange={(e) =>
+                          setCliente({ ...cliente, email: e.target.value })
+                        }
+                        className="w-full rounded-xl border border-[#D5BEA5] bg-white px-3 py-2 focus:border-[#96644B] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-xs font-medium">Departamento *</label>
+                      <input
+                        required
+                        type="text"
+                        value={cliente.departamento}
+                        onChange={(e) =>
+                          setCliente({ ...cliente, departamento: e.target.value })
+                        }
+                        className="w-full rounded-xl border border-[#D5BEA5] bg-white px-3 py-2 focus:border-[#96644B] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium">Ciudad *</label>
+                      <input
+                        required
+                        type="text"
+                        value={cliente.ciudad}
+                        onChange={(e) =>
+                          setCliente({ ...cliente, ciudad: e.target.value })
+                        }
+                        className="w-full rounded-xl border border-[#D5BEA5] bg-white px-3 py-2 focus:border-[#96644B] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs font-medium">Dirección completa *</label>
+                    <input
+                      required
+                      type="text"
+                      value={cliente.direccion}
+                      onChange={(e) =>
+                        setCliente({ ...cliente, direccion: e.target.value })
+                      }
+                      className="w-full rounded-xl border border-[#D5BEA5] bg-white px-3 py-2 focus:border-[#96644B] focus:outline-none"
+                    />
+                  </div>
+
+                  {errorCheckout && (
+                    <p className="rounded-xl bg-[#B28284]/15 p-3 text-xs text-[#96644B]">
+                      {errorCheckout}
+                    </p>
+                  )}
+                </div>
+
+                <div className="mt-4 space-y-2 border-t border-[#D5BEA5] pt-4">
+                  <button
+                    type="submit"
+                    disabled={enviandoPedido}
+                    className="w-full rounded-full bg-[#96644B] py-3 font-medium text-white transition hover:bg-[#B89274] disabled:opacity-60"
+                  >
+                    {enviandoPedido ? 'Registrando pedido...' : 'Confirmar pedido'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPasoCheckout('carrito')}
+                    className="w-full rounded-full border border-[#D5BEA5] py-2 text-xs text-[#96644B] hover:bg-[#F5EFE8]"
+                  >
+                    Volver a la bolsa
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Pie de página */}
+      <footer className="mt-16 border-t border-[#D5BEA5]/60 bg-[#F5EFE8] py-8 text-center font-sans text-xs text-[#96644B]/75">
+        <p>© {new Date().getFullYear()} AIMARA BEAUTY · Todos los derechos reservados</p>
+        <a
+          href="/admin/login"
+          className="mt-2 inline-block text-[11px] text-[#96644B]/50 hover:text-[#96644B]"
+        >
+          Acceso administrativo
+        </a>
+      </footer>
     </div>
   );
 }
