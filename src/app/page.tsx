@@ -206,8 +206,30 @@ export default function TiendaAimaraBeauty() {
     e.preventDefault();
     setErrorCheckout(null);
 
-    if (!/^[0-9]{6,10}$/.test(cliente.cedula.trim())) {
+    const cedulaLimpia = cliente.cedula.replace(/\D/g, '');
+    const telefonoLimpio = cliente.telefono
+      .replace(/\D/g, '')
+      .replace(/^57(?=3\d{9}$)/, '');
+
+    if (cliente.nombre_completo.trim().length < 5) {
+      setErrorCheckout('Ingresa tu nombre y apellido completo (mínimo 5 caracteres).');
+      return;
+    }
+
+    if (!/^\d{6,10}$/.test(cedulaLimpia)) {
       setErrorCheckout('Ingresa una cédula válida (entre 6 y 10 dígitos sin puntos).');
+      return;
+    }
+
+    if (!/^3\d{9}$/.test(telefonoLimpio)) {
+      setErrorCheckout(
+        'Ingresa un celular válido de 10 dígitos que empiece por 3 (ej: 3001234567).'
+      );
+      return;
+    }
+
+    if (cliente.direccion.trim().length < 5) {
+      setErrorCheckout('Ingresa una dirección completa (mínimo 5 caracteres).');
       return;
     }
 
@@ -222,15 +244,13 @@ export default function TiendaAimaraBeauty() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          cliente: {
-            cedula: cliente.cedula.trim(),
-            nombre_completo: cliente.nombre_completo.trim(),
-            email: cliente.email.trim(),
-            telefono: cliente.telefono.trim(),
-            departamento: cliente.departamento.trim(),
-            ciudad: cliente.ciudad.trim(),
-            direccion: cliente.direccion.trim(),
-          },
+          cedula: cedulaLimpia,
+          nombre_completo: cliente.nombre_completo.trim(),
+          email: cliente.email.trim(),
+          telefono: telefonoLimpio,
+          departamento: cliente.departamento.trim(),
+          ciudad: cliente.ciudad.trim(),
+          direccion: cliente.direccion.trim(),
           items: items.map((i) => ({
             sku: i.sku,
             cantidad: i.cantidad,
@@ -678,6 +698,7 @@ export default function TiendaAimaraBeauty() {
                       <input
                         required
                         type="tel"
+                        placeholder="3001234567"
                         value={cliente.telefono}
                         onChange={(e) =>
                           setCliente({ ...cliente, telefono: e.target.value })
