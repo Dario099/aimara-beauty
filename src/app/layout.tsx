@@ -13,14 +13,18 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "aimara beauty",
-  description: "",
+  title: "AIMARA BEAUTY | Makeup & Skincare",
+  description: "Tienda oficial de maquillaje y cuidado facial AIMARA BEAUTY.",
+  icons: {
+    icon: "/logo-aimara.jpg",
+    apple: "/logo-aimara.jpg",
+  },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
-      lang="en"
+      lang="es"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col">{children}</body>
