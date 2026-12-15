@@ -1,6 +1,6 @@
 import { Suspense } from 'react';
-import { redirect } from 'next/navigation';
-import { obtenerAdmin } from '@/lib/admin-auth';
+import { cookies } from 'next/headers';
+import { createServerClient } from '@supabase/ssr';
 import { getAdminClient } from '@/lib/supabase';
 import { ConfirmarPago } from './ConfirmarPago';
 
@@ -20,9 +20,71 @@ type Fila = {
   order_items: { sku_referencia: string; nombre_producto: string; cantidad: number }[];
 };
 
-// Se ejecuta en cada visita, no durante el build, por eso va dentro de Suspense.
 async function ListaPedidos() {
-  if (!(await obtenerAdmin())) redirect('/admin/login');
+  const almacen = await cookies();
+  const sb = createServerClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    {
+      cookies: {
+        getAll: () => almacen.getAll(),
+        setAll: () => {},
+      },
+    }
+  );
+
+  const {
+    data: { user },
+  } = await sb.auth.getUser();
+
+  if (!user) {
+    return (
+      <div className="mx-auto max-w-md rounded-2xl bg-[#EAE0D5] p-6 text-center">
+        <p className="font-serif text-xl">No se detectó sesión activa</p>
+        <p className="mt-2 text-sm">
+          Inicia sesión nuevamente para acceder al panel administrativo.
+        </p>
+        <a
+          href="/admin/login"
+          className="mt-4 inline-block rounded-full bg-[#96644B] px-5 py-2 text-sm text-white"
+        >
+          Ir a iniciar sesión
+        </a>
+      </div>
+    );
+  }
+
+  const { data: adminRow, error: adminError } = await getAdminClient()
+    .from('admin_users')
+    .select('user_id')
+    .eq('user_id', user.id)
+    .maybeSingle();
+
+  if (adminError || !adminRow) {
+    return (
+      <div className="mx-auto max-w-lg space-y-3 rounded-2xl bg-[#EAE0D5] p-6">
+        <p className="font-serif text-xl">Acceso bloqueado en verificación admin</p>
+        <p className="text-sm">
+          <strong>Correo detectado:</strong> {user.email}
+        </p>
+        <p className="break-all text-xs">
+          <strong>ID de usuario:</strong> {user.id}
+        </p>
+        <p className="text-sm text-red-800">
+          <strong>Motivo:</strong>{' '}
+          {adminError
+            ? `Error de servidor (${adminError.message}) — revisa SUPABASE_SERVICE_ROLE_KEY en Vercel.`
+            : 'Este usuario aún no está registrado en la tabla public.admin_users de Supabase.'}
+        </p>
+        <a
+          href="/admin/login"
+          className="inline-block rounded-full bg-[#96644B] px-5 py-2 text-sm text-white"
+        >
+          Volver al login
+        </a>
+      </div>
+    );
+  }
 
   const { data } = await getAdminClient()
     .from('orders')
@@ -38,6 +100,24 @@ async function ListaPedidos() {
 
   return (
     <>
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-[#D5BEA5] pb-4">
+        <span className="font-serif text-xl">AIMARA · Panel Admin</span>
+        <div className="flex gap-2 text-sm">
+          <a
+            href="/admin/productos"
+            className="rounded-full bg-[#96644B] px-4 py-2 text-white hover:bg-[#B89274]"
+          >
+            Gestionar Productos
+          </a>
+          <a
+            href="/"
+            className="rounded-full border border-[#96644B] px-4 py-2 hover:bg-[#EAE0D5]"
+          >
+            Ver Tienda
+          </a>
+        </div>
+      </div>
+
       <h1 className="font-serif text-3xl">Pedidos pendientes de pago</h1>
       <p className="mb-6 mt-1 text-sm opacity-80">
         {pedidos.length} {pedidos.length === 1 ? 'pedido esperando' : 'pedidos esperando'} confirmación de pago
@@ -74,24 +154,6 @@ async function ListaPedidos() {
     </>
   );
 }
-
-<div className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-[#D5BEA5] pb-4">
-     <span className="font-serif text-xl">AIMARA · Panel Admin</span>
-     <div className="flex gap-2 text-sm">
-       <a
-         href="/admin/productos"
-         className="rounded-full bg-[#96644B] px-4 py-2 text-white hover:bg-[#B89274]"
-       >
-         Gestionar Productos
-       </a>
-       <a
-         href="/"
-         className="rounded-full border border-[#96644B] px-4 py-2 hover:bg-[#EAE0D5]"
-       >
-         Ver Tienda
-       </a>
-     </div>
-   </div>
 
 export default function PedidosPendientes() {
   return (
