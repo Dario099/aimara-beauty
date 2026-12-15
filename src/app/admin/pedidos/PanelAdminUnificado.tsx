@@ -1,0 +1,1201 @@
+'use client';
+
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { createBrowserClient } from '@supabase/ssr';
+import { ConfirmarPago } from './ConfirmarPago';
+
+export type PedidoFila = {
+  numero_orden: string;
+  subtotal?: number;
+  envio?: number;
+  total: number;
+  estado_pago: string;
+  creado_en: string;
+  customers: {
+    nombre_completo: string;
+    cedula: string;
+    telefono: string;
+    email: string;
+    direccion: string;
+    ciudad: string;
+    departamento: string;
+  } | null;
+  order_items: {
+    sku_referencia: string;
+    nombre_producto: string;
+    cantidad: number;
+    precio_unitario?: number;
+  }[];
+};
+
+type ProductoAdmin = {
+  id: string;
+  sku_referencia: string;
+  nombre: string;
+  descripcion: string | null;
+  categoria: string;
+  precio: number;
+  precio_promocion: number | null;
+  es_promocion: boolean;
+  stock: number;
+  imagen_url: string | null;
+  activo: boolean;
+};
+
+type ConfigTienda = {
+  cinta_activa: boolean;
+  cinta_texto: string;
+  cinta_velocidad: number;
+  propaganda_activa: boolean;
+  propaganda_etiqueta: string;
+  propaganda_titulo: string;
+  propaganda_subtitulo: string;
+};
+
+type FormEdicionProducto = {
+  nombre: string;
+  categoria: string;
+  precio: string;
+  stock: string;
+  es_promocion: boolean;
+  precio_promocion: string;
+  imagen_url: string;
+  descripcion: string;
+};
+
+type PestanaAdmin = 'pedidos' | 'productos' | 'promociones' | 'publicidad';
+
+const sb = createBrowserClient(
+  process.env.NEXT_PUBLIC_SUPABASE_URL!,
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+);
+
+const cop = (n: number) => `$${Math.round(n).toLocaleString('es-CO')} COP`;
+
+function obtenerPrefijoCategoria(cat: string): string {
+  const limpia = cat
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toUpperCase();
+
+  if (limpia === 'MAKEUP') return 'MK';
+  const soloAlfanumerico = limpia.replace(/[^A-Z0-9]/g, '');
+  return soloAlfanumerico.slice(0, 3) || 'PRD';
+}
+
+function generarSkuAutomatico(cat: string, lista: ProductoAdmin[]): string {
+  const prefijo = obtenerPrefijoCategoria(cat);
+  const patron = new RegExp(`^${prefijo}-(\\d+)$`, 'i');
+  let maximo = 0;
+
+  for (const item of lista) {
+    const coincidencia = item.sku_referencia.trim().match(patron);
+    if (coincidencia) {
+      const numero = parseInt(coincidencia[1], 10);
+      if (!Number.isNaN(numero) && numero > maximo) {
+        maximo = numero;
+      }
+    }
+  }
+
+  return `${prefijo}-${String(maximo + 1).padStart(3, '0')}`;
+}
+
+export function PanelAdminUnificado({
+  pedidos,
+  adminEmail,
+}: {
+  pedidos: PedidoFila[];
+  adminEmail: string;
+}) {
+  const [pestana, setPestana] = useState<PestanaAdmin>('pedidos');
+  const [filtroPedidos, setFiltroPedidos] = useState<'PENDIENTE_PAGO' | 'PAGADO'>('PENDIENTE_PAGO');
+
+  const [cargando, setCargando] = useState(true);
+  const [productos, setProductos] = useState<ProductoAdmin[]>([]);
+  const [categorias, setCategorias] = useState<string[]>(['Makeup', 'Beauty']);
+  const [nuevaCategoria, setNuevaCategoria] = useState('');
+
+  // Publicidad y cinta deslizante
+  const [config, setConfig] = useState<ConfigTienda>({
+    cinta_activa: true,
+    cinta_texto:
+      'WhatsApp: +57 300 000 0000  ·  Correo: aimarabeautysm@gmail.com  ·  Instagram: @aimarabeauty  ·  TikTok: @aimarabeauty',
+    cinta_velocidad: 28,
+    propaganda_activa: true,
+    propaganda_etiqueta: 'OFERTA ESPECIAL',
+    propaganda_titulo: 'Envío gratis por compras superiores a $250.000 COP',
+    propaganda_subtitulo: 'Aprovecha nuestros descuentos en maquillaje y skincare',
+  });
+  const [guardandoConfig, setGuardandoConfig] = useState(false);
+
+  // Nuevo producto
+  const [nombre, setNombre] = useState('');
+  const [descripcion, setDescripcion] = useState('');
+  const [categoria, setCategoria] = useState('Makeup');
+  const [precio, setPrecio] = useState('');
+  const [esPromocion, setEsPromocion] = useState(false);
+  const [precioPromocion, setPrecioPromocion] = useState('');
+  const [stock, setStock] = useState('10');
+  const [imagenUrl, setImagenUrl] = useState('');
+  const [guardandoProducto, setGuardandoProducto] = useState(false);
+
+  // Edición completa de producto
+  const [editandoId, setEditandoId] = useState<string | null>(null);
+  const [guardandoEdicion, setGuardandoEdicion] = useState(false);
+  const [formEdit, setFormEdit] = useState<FormEdicionProducto>({
+    nombre: '',
+    categoria: 'Makeup',
+    precio: '',
+    stock: '0',
+    es_promocion: false,
+    precio_promocion: '',
+    imagen_url: '',
+    descripcion: '',
+  });
+
+  // Edición rápida de promoción desde la pestaña Promociones
+  const [promoProdId, setPromoProdId] = useState<string | null>(null);
+  const [promoActiva, setPromoActiva] = useState(false);
+  const [promoValor, setPromoValor] = useState('');
+
+  const [eliminandoId, setEliminandoId] = useState<string | null>(null);
+  const [mensaje, setMensaje] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const skuAutomatico = useMemo(
+    () => generarSkuAutomatico(categoria, productos),
+    [categoria, productos]
+  );
+
+  const pedidosPendientes = useMemo(
+    () => pedidos.filter((p) => p.estado_pago === 'PENDIENTE_PAGO'),
+    [pedidos]
+  );
+  const pedidosPagados = useMemo(
+    () => pedidos.filter((p) => p.estado_pago !== 'PENDIENTE_PAGO'),
+    [pedidos]
+  );
+  const productosEnPromo = useMemo(
+    () => productos.filter((p) => p.es_promocion && p.precio_promocion !== null),
+    [productos]
+  );
+
+  async function cargarCatalogoAdmin() {
+    setCargando(true);
+    const [{ data: prods }, { data: cats }, { data: cfg }] = await Promise.all([
+      sb.from('products').select('*').order('creado_en', { ascending: false }),
+      sb.from('categories').select('nombre').order('nombre', { ascending: true }),
+      sb.from('configuracion_tienda').select('*').eq('id', 1).maybeSingle(),
+    ]);
+
+    setProductos((prods as ProductoAdmin[]) ?? []);
+    if (cats && cats.length > 0) {
+      const lista = cats.map((c: { nombre: string }) => c.nombre);
+      setCategorias(lista);
+      if (!lista.includes(categoria)) setCategoria(lista[0]);
+    }
+    if (cfg) {
+      setConfig({
+        cinta_activa: Boolean(cfg.cinta_activa),
+        cinta_texto: cfg.cinta_texto ?? '',
+        cinta_velocidad: Number(cfg.cinta_velocidad) || 28,
+        propaganda_activa: Boolean(cfg.propaganda_activa),
+        propaganda_etiqueta: cfg.propaganda_etiqueta ?? '',
+        propaganda_titulo: cfg.propaganda_titulo ?? '',
+        propaganda_subtitulo: cfg.propaganda_subtitulo ?? '',
+      });
+    }
+    setCargando(false);
+  }
+
+  useEffect(() => {
+    cargarCatalogoAdmin();
+  }, []);
+
+  function limpiarAvisos() {
+    setError(null);
+    setMensaje(null);
+  }
+
+  async function crearCategoria() {
+    const limpia = nuevaCategoria.trim();
+    if (!limpia) return;
+    limpiarAvisos();
+    const { error: errCat } = await sb.from('categories').insert({ nombre: limpia });
+    if (errCat) {
+      setError(`No se pudo crear la categoría: ${errCat.message}`);
+      return;
+    }
+    setNuevaCategoria('');
+    setCategoria(limpia);
+    setMensaje(`Categoría "${limpia}" creada. Referencia asignada: ${obtenerPrefijoCategoria(limpia)}-001.`);
+    await cargarCatalogoAdmin();
+  }
+
+  async function crearProducto(e: FormEvent) {
+    e.preventDefault();
+    limpiarAvisos();
+
+    const precioNum = Number(precio);
+    const promoNum = esPromocion ? Number(precioPromocion) : null;
+    const stockNum = Number(stock);
+
+    if (esPromocion && (!promoNum || promoNum <= 0 || promoNum >= precioNum)) {
+      setError('El precio de promoción debe ser mayor a 0 y menor al precio normal.');
+      return;
+    }
+
+    const skuGenerado = generarSkuAutomatico(categoria, productos);
+
+    setGuardandoProducto(true);
+    const { error: errInsert } = await sb.from('products').insert({
+      sku_referencia: skuGenerado,
+      nombre: nombre.trim(),
+      descripcion: descripcion.trim() || null,
+      categoria,
+      precio: precioNum,
+      precio_promocion: promoNum,
+      es_promocion: esPromocion,
+      stock: stockNum,
+      imagen_url: imagenUrl.trim() || null,
+      activo: true,
+    });
+    setGuardandoProducto(false);
+
+    if (errInsert) {
+      setError(`Error al guardar producto: ${errInsert.message}`);
+      return;
+    }
+
+    setNombre('');
+    setDescripcion('');
+    setPrecio('');
+    setEsPromocion(false);
+    setPrecioPromocion('');
+    setStock('10');
+    setImagenUrl('');
+    setMensaje(`Producto guardado con referencia única ${skuGenerado}.`);
+    await cargarCatalogoAdmin();
+  }
+
+  function abrirEdicion(p: ProductoAdmin) {
+    if (editandoId === p.id) {
+      setEditandoId(null);
+      return;
+    }
+    limpiarAvisos();
+    setEditandoId(p.id);
+    setFormEdit({
+      nombre: p.nombre,
+      categoria: p.categoria,
+      precio: String(p.precio),
+      stock: String(p.stock),
+      es_promocion: p.es_promocion,
+      precio_promocion: p.precio_promocion ? String(p.precio_promocion) : '',
+      imagen_url: p.imagen_url ?? '',
+      descripcion: p.descripcion ?? '',
+    });
+  }
+
+  async function guardarEdicion(p: ProductoAdmin) {
+    limpiarAvisos();
+    const nombreLimpio = formEdit.nombre.trim();
+    const precioNum = Number(formEdit.precio);
+    const stockNum = Number(formEdit.stock);
+    const promoNum = formEdit.es_promocion ? Number(formEdit.precio_promocion) : null;
+
+    if (!nombreLimpio) {
+      setError('El nombre del producto no puede quedar vacío.');
+      return;
+    }
+    if (Number.isNaN(precioNum) || precioNum <= 0) {
+      setError('Ingresa un precio normal válido.');
+      return;
+    }
+    if (Number.isNaN(stockNum) || stockNum < 0) {
+      setError('El stock no puede ser negativo.');
+      return;
+    }
+    if (formEdit.es_promocion && (!promoNum || promoNum <= 0 || promoNum >= precioNum)) {
+      setError('El precio de promoción debe ser mayor a 0 y menor al precio normal.');
+      return;
+    }
+
+    setGuardandoEdicion(true);
+    const { error: errUpd } = await sb
+      .from('products')
+      .update({
+        nombre: nombreLimpio,
+        categoria: formEdit.categoria,
+        precio: precioNum,
+        stock: stockNum,
+        es_promocion: formEdit.es_promocion,
+        precio_promocion: promoNum,
+        imagen_url: formEdit.imagen_url.trim() || null,
+        descripcion: formEdit.descripcion.trim() || null,
+        actualizado_en: new Date().toISOString(),
+      })
+      .eq('id', p.id);
+    setGuardandoEdicion(false);
+
+    if (errUpd) {
+      setError(`No se pudo actualizar: ${errUpd.message}`);
+      return;
+    }
+
+    setEditandoId(null);
+    setMensaje(`Producto ${p.sku_referencia} actualizado.`);
+    await cargarCatalogoAdmin();
+  }
+
+  async function alternarVisibilidad(p: ProductoAdmin) {
+    limpiarAvisos();
+    const { error: errUpd } = await sb
+      .from('products')
+      .update({ activo: !p.activo, actualizado_en: new Date().toISOString() })
+      .eq('id', p.id);
+
+    if (errUpd) {
+      setError(`No se pudo cambiar visibilidad: ${errUpd.message}`);
+      return;
+    }
+    await cargarCatalogoAdmin();
+  }
+
+  async function borrarProducto(p: ProductoAdmin) {
+    const ok = window.confirm(
+      `¿Eliminar "${p.nombre}" (${p.sku_referencia})? Esta acción no se puede deshacer.`
+    );
+    if (!ok) return;
+
+    limpiarAvisos();
+    setEliminandoId(p.id);
+    const { error: errDel } = await sb.from('products').delete().eq('id', p.id);
+    setEliminandoId(null);
+
+    if (errDel) {
+      if (errDel.code === '23503') {
+        setError(
+          `No se puede borrar "${p.nombre}" porque ya tiene pedidos registrados. Usa el botón "Oculto" para retirarlo de la tienda.`
+        );
+      } else {
+        setError(`No se pudo borrar: ${errDel.message}`);
+      }
+      return;
+    }
+
+    if (editandoId === p.id) setEditandoId(null);
+    setMensaje(`Producto ${p.sku_referencia} eliminado.`);
+    await cargarCatalogoAdmin();
+  }
+
+  async function guardarPromocionRapida(p: ProductoAdmin) {
+    limpiarAvisos();
+    const promoNum = promoActiva ? Number(promoValor) : null;
+
+    if (promoActiva && (!promoNum || promoNum <= 0 || promoNum >= p.precio)) {
+      setError('El precio de promoción debe ser mayor a 0 y menor al precio normal.');
+      return;
+    }
+
+    const { error: errUpd } = await sb
+      .from('products')
+      .update({
+        es_promocion: promoActiva,
+        precio_promocion: promoNum,
+        actualizado_en: new Date().toISOString(),
+      })
+      .eq('id', p.id);
+
+    if (errUpd) {
+      setError(`No se pudo actualizar la promoción: ${errUpd.message}`);
+      return;
+    }
+
+    setPromoProdId(null);
+    setMensaje(
+      promoActiva
+        ? `Promoción activada con animación en ${p.nombre}.`
+        : `Promoción desactivada en ${p.nombre}.`
+    );
+    await cargarCatalogoAdmin();
+  }
+
+  async function guardarPublicidad(e: FormEvent) {
+    e.preventDefault();
+    limpiarAvisos();
+    setGuardandoConfig(true);
+
+    const { error: errCfg } = await sb.from('configuracion_tienda').upsert({
+      id: 1,
+      ...config,
+      cinta_velocidad: Math.max(10, Math.min(80, Number(config.cinta_velocidad) || 28)),
+      actualizado_en: new Date().toISOString(),
+    });
+
+    setGuardandoConfig(false);
+    if (errCfg) {
+      setError(`No se pudo guardar la publicidad: ${errCfg.message}`);
+      return;
+    }
+    setMensaje('Cinta de contactos y banner publicitario actualizados en la tienda.');
+  }
+
+  const inputClass =
+    'w-full rounded-xl border border-[#B89274] bg-white px-3 py-2 text-sm text-[#96644B] outline-none focus:border-[#96644B]';
+
+  const listaPedidosMostrados =
+    filtroPedidos === 'PENDIENTE_PAGO' ? pedidosPendientes : pedidosPagados;
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-6">
+      {/* Cabecera superior */}
+      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-[#D5BEA5] pb-4">
+        <div>
+          <h1 className="font-serif text-3xl">AIMARA · Panel de Administración</h1>
+          <p className="text-xs opacity-75">Sesión activa: {adminEmail}</p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <a
+            href="/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="rounded-full border border-[#96644B] px-4 py-2 hover:bg-[#EAE0D5]"
+          >
+            Ver Tienda
+          </a>
+          <button
+            type="button"
+            onClick={async () => {
+              await sb.auth.signOut();
+              window.location.href = '/admin/login';
+            }}
+            className="rounded-full bg-[#96644B] px-4 py-2 text-white hover:bg-[#B89274]"
+          >
+            Cerrar sesión
+          </button>
+        </div>
+      </header>
+
+      {/* Menú ordenado de secciones */}
+      <nav className="flex flex-wrap gap-2 rounded-2xl bg-[#EAE0D5] p-2">
+        <button
+          type="button"
+          onClick={() => {
+            limpiarAvisos();
+            setPestana('pedidos');
+          }}
+          className={`rounded-xl px-4 py-2.5 text-sm font-medium transition ${
+            pestana === 'pedidos'
+              ? 'bg-[#96644B] text-white shadow-xs'
+              : 'text-[#96644B] hover:bg-white/60'
+          }`}
+        >
+          Pedidos ({pedidosPendientes.length} pendientes)
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            limpiarAvisos();
+            setPestana('productos');
+          }}
+          className={`rounded-xl px-4 py-2.5 text-sm font-medium transition ${
+            pestana === 'productos'
+              ? 'bg-[#96644B] text-white shadow-xs'
+              : 'text-[#96644B] hover:bg-white/60'
+          }`}
+        >
+          Productos y Categorías ({productos.length})
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            limpiarAvisos();
+            setPestana('promociones');
+          }}
+          className={`rounded-xl px-4 py-2.5 text-sm font-medium transition ${
+            pestana === 'promociones'
+              ? 'bg-[#96644B] text-white shadow-xs'
+              : 'text-[#96644B] hover:bg-white/60'
+          }`}
+        >
+          Promociones ({productosEnPromo.length} activas)
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            limpiarAvisos();
+            setPestana('publicidad');
+          }}
+          className={`rounded-xl px-4 py-2.5 text-sm font-medium transition ${
+            pestana === 'publicidad'
+              ? 'bg-[#96644B] text-white shadow-xs'
+              : 'text-[#96644B] hover:bg-white/60'
+          }`}
+        >
+          Publicidad y Contactos
+        </button>
+      </nav>
+
+      {/* Avisos de confirmación o error */}
+      {error && (
+        <div className="rounded-2xl border border-red-300 bg-red-50 p-3 text-sm text-red-800">
+          {error}
+        </div>
+      )}
+      {mensaje && (
+        <div className="rounded-2xl border border-green-300 bg-green-50 p-3 text-sm font-medium text-green-900">
+          {mensaje}
+        </div>
+      )}
+
+      {/* ==================== PESTAÑA 1: PEDIDOS ==================== */}
+      {pestana === 'pedidos' && (
+        <section className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-serif text-2xl">Gestión de Pedidos</h2>
+              <p className="text-xs opacity-80">
+                Revisa los datos de envío y confirma los pagos recibidos
+              </p>
+            </div>
+
+            <div className="flex gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setFiltroPedidos('PENDIENTE_PAGO')}
+                className={`rounded-full px-4 py-2 font-medium ${
+                  filtroPedidos === 'PENDIENTE_PAGO'
+                    ? 'bg-[#96644B] text-white'
+                    : 'border border-[#96644B] bg-white text-[#96644B]'
+                }`}
+              >
+                Pendientes de pago ({pedidosPendientes.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setFiltroPedidos('PAGADO')}
+                className={`rounded-full px-4 py-2 font-medium ${
+                  filtroPedidos === 'PAGADO'
+                    ? 'bg-[#96644B] text-white'
+                    : 'border border-[#96644B] bg-white text-[#96644B]'
+                }`}
+              >
+                Confirmados / Historial ({pedidosPagados.length})
+              </button>
+            </div>
+          </div>
+
+          {listaPedidosMostrados.length === 0 ? (
+            <div className="rounded-2xl bg-[#EAE0D5] p-6 text-sm">
+              {filtroPedidos === 'PENDIENTE_PAGO'
+                ? 'No hay pedidos pendientes de pago en este momento.'
+                : 'Aún no hay pedidos confirmados en el historial.'}
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {listaPedidosMostrados.map((p) => (
+                <article key={p.numero_orden} className="rounded-2xl bg-[#EAE0D5] p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <strong className="text-base">{p.numero_orden}</strong>
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                          p.estado_pago === 'PENDIENTE_PAGO'
+                            ? 'bg-amber-100 text-amber-900'
+                            : 'bg-green-100 text-green-900'
+                        }`}
+                      >
+                        {p.estado_pago}
+                      </span>
+                    </div>
+                    <strong className="text-base">{cop(Number(p.total))}</strong>
+                  </div>
+
+                  <p className="mt-2 text-sm">
+                    <strong>Cliente:</strong> {p.customers?.nombre_completo} · CC{' '}
+                    {p.customers?.cedula} · Cel: {p.customers?.telefono}
+                  </p>
+                  <p className="text-sm">
+                    <strong>Envío:</strong> {p.customers?.direccion}, {p.customers?.ciudad},{' '}
+                    {p.customers?.departamento} · {p.customers?.email}
+                  </p>
+
+                  <ul className="mt-3 space-y-1 rounded-xl bg-[#F5EFE8] p-3 text-sm">
+                    {p.order_items.map((i) => (
+                      <li key={i.sku_referencia}>
+                        {i.cantidad} x {i.nombre_producto} (Ref. {i.sku_referencia})
+                      </li>
+                    ))}
+                  </ul>
+
+                  {p.estado_pago === 'PENDIENTE_PAGO' && (
+                    <div className="mt-4">
+                      <ConfirmarPago numero={p.numero_orden} />
+                    </div>
+                  )}
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* ==================== PESTAÑA 2: PRODUCTOS Y CATEGORÍAS ==================== */}
+      {pestana === 'productos' && (
+        <section className="space-y-8">
+          {/* Bloque A: Crear Categoría */}
+          <div className="rounded-3xl bg-[#EAE0D5] p-6">
+            <h2 className="font-serif text-2xl">1. Categorías del Catálogo</h2>
+            <p className="mt-1 text-xs opacity-80">
+              Categorías actuales: {categorias.join(' · ')}
+            </p>
+            <div className="mt-3 flex max-w-md gap-2">
+              <input
+                placeholder="Nueva categoría (ej: Skincare, Labiales...)"
+                value={nuevaCategoria}
+                onChange={(e) => setNuevaCategoria(e.target.value)}
+                className={inputClass}
+              />
+              <button
+                type="button"
+                onClick={crearCategoria}
+                className="rounded-xl bg-[#96644B] px-5 text-xs font-medium text-white hover:bg-[#B89274]"
+              >
+                Agregar
+              </button>
+            </div>
+          </div>
+
+          {/* Bloque B: Agregar Producto */}
+          <div className="rounded-3xl bg-[#EAE0D5] p-6">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-serif text-2xl">2. Agregar Nuevo Producto</h2>
+              <span className="rounded-full bg-white px-3.5 py-1 text-xs font-semibold">
+                Referencia automática: {skuAutomatico}
+              </span>
+            </div>
+
+            <form onSubmit={crearProducto} className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-medium">Categoría *</label>
+                <select
+                  value={categoria}
+                  onChange={(e) => setCategoria(e.target.value)}
+                  className={inputClass}
+                >
+                  {categorias.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium">
+                  Referencia / SKU (Única automática)
+                </label>
+                <input
+                  readOnly
+                  value={skuAutomatico}
+                  className={`${inputClass} cursor-not-allowed bg-[#F5EFE8] font-semibold`}
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium">Nombre del producto *</label>
+                <input
+                  required
+                  placeholder="Ej: Rubor Líquido Peach Glow"
+                  value={nombre}
+                  onChange={(e) => setNombre(e.target.value)}
+                  className={inputClass}
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium">Precio normal (COP) *</label>
+                <input
+                  required
+                  type="number"
+                  min={1}
+                  placeholder="Ej: 65000"
+                  value={precio}
+                  onChange={(e) => setPrecio(e.target.value)}
+                  className={inputClass}
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium">Stock inicial (unidades) *</label>
+                <input
+                  required
+                  type="number"
+                  min={0}
+                  value={stock}
+                  onChange={(e) => setStock(e.target.value)}
+                  className={inputClass}
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium">URL de imagen (opcional)</label>
+                <input
+                  type="url"
+                  placeholder="https://..."
+                  value={imagenUrl}
+                  onChange={(e) => setImagenUrl(e.target.value)}
+                  className={inputClass}
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="flex items-center gap-2 text-xs font-medium">
+                  <input
+                    type="checkbox"
+                    checked={esPromocion}
+                    onChange={(e) => setEsPromocion(e.target.checked)}
+                  />
+                  Publicar de una vez con precio de promoción y etiqueta animada
+                </label>
+                {esPromocion && (
+                  <input
+                    required
+                    type="number"
+                    min={1}
+                    placeholder="Precio de oferta (menor al precio normal)"
+                    value={precioPromocion}
+                    onChange={(e) => setPrecioPromocion(e.target.value)}
+                    className={`${inputClass} mt-2`}
+                  />
+                )}
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-xs font-medium">Descripción (opcional)</label>
+                <textarea
+                  rows={2}
+                  placeholder="Detalles del producto..."
+                  value={descripcion}
+                  onChange={(e) => setDescripcion(e.target.value)}
+                  className={inputClass}
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <button
+                  type="submit"
+                  disabled={guardandoProducto}
+                  className="rounded-full bg-[#96644B] px-6 py-2.5 text-sm font-medium text-white hover:bg-[#B89274] disabled:opacity-50"
+                >
+                  {guardandoProducto ? 'Guardando...' : `Guardar producto (${skuAutomatico})`}
+                </button>
+              </div>
+            </form>
+          </div>
+
+          {/* Bloque C: Listado para Editar, Ocultar o Borrar */}
+          <div className="space-y-3">
+            <h2 className="font-serif text-2xl">
+              3. Catálogo Actual — Editar o Borrar ({productos.length})
+            </h2>
+            {cargando ? (
+              <p className="text-sm">Cargando productos...</p>
+            ) : productos.length === 0 ? (
+              <p className="rounded-2xl bg-[#EAE0D5] p-6 text-sm">
+                Aún no has creado productos.
+              </p>
+            ) : (
+              productos.map((p) => (
+                <article key={p.id} className="space-y-3 rounded-2xl bg-[#EAE0D5] p-4">
+                  <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+                    <div className="flex items-start gap-3">
+                      {p.imagen_url && (
+                        <img
+                          src={p.imagen_url}
+                          alt={p.nombre}
+                          className="h-14 w-14 rounded-xl object-cover"
+                        />
+                      )}
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <strong>{p.nombre}</strong>
+                          <span className="rounded-full bg-white px-2.5 py-0.5 text-xs font-semibold">
+                            {p.sku_referencia}
+                          </span>
+                          <span className="text-xs opacity-75">· {p.categoria}</span>
+                        </div>
+                        <p className="mt-1 text-sm">
+                          Precio: {cop(p.precio)}
+                          {p.es_promocion && p.precio_promocion
+                            ? ` → Promo: ${cop(p.precio_promocion)}`
+                            : ''}
+                          {' · '}Stock: {p.stock} und.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => abrirEdicion(p)}
+                        className="rounded-full border border-[#96644B] bg-white px-3.5 py-1.5 font-medium text-[#96644B] hover:bg-[#F5EFE8]"
+                      >
+                        {editandoId === p.id ? 'Cerrar edición' : 'Editar'}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => alternarVisibilidad(p)}
+                        className={`rounded-full px-3.5 py-1.5 font-medium text-white ${
+                          p.activo ? 'bg-[#96644B]' : 'bg-gray-500'
+                        }`}
+                      >
+                        {p.activo ? 'Visible' : 'Oculto'}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={eliminandoId === p.id}
+                        onClick={() => borrarProducto(p)}
+                        className="rounded-full border border-red-300 bg-red-50 px-3.5 py-1.5 font-medium text-red-700 hover:bg-red-100 disabled:opacity-50"
+                      >
+                        {eliminandoId === p.id ? 'Borrando...' : 'Borrar'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {editandoId === p.id && (
+                    <div className="grid grid-cols-1 gap-3 rounded-2xl bg-[#F5EFE8] p-4 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-xs font-medium">Nombre</label>
+                        <input
+                          value={formEdit.nombre}
+                          onChange={(e) => setFormEdit({ ...formEdit, nombre: e.target.value })}
+                          className={inputClass}
+                        />
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-xs font-medium">Categoría</label>
+                        <select
+                          value={formEdit.categoria}
+                          onChange={(e) =>
+                            setFormEdit({ ...formEdit, categoria: e.target.value })
+                          }
+                          className={inputClass}
+                        >
+                          {categorias.map((c) => (
+                            <option key={c} value={c}>
+                              {c}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-xs font-medium">Precio normal (COP)</label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={formEdit.precio}
+                          onChange={(e) => setFormEdit({ ...formEdit, precio: e.target.value })}
+                          className={inputClass}
+                        />
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-xs font-medium">Stock (unidades)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={formEdit.stock}
+                          onChange={(e) => setFormEdit({ ...formEdit, stock: e.target.value })}
+                          className={inputClass}
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label className="flex items-center gap-2 text-xs font-medium">
+                          <input
+                            type="checkbox"
+                            checked={formEdit.es_promocion}
+                            onChange={(e) =>
+                              setFormEdit({ ...formEdit, es_promocion: e.target.checked })
+                            }
+                          />
+                          Producto en promoción (etiqueta animada)
+                        </label>
+                        {formEdit.es_promocion && (
+                          <input
+                            type="number"
+                            min={1}
+                            placeholder={`Menor a ${formEdit.precio || p.precio}`}
+                            value={formEdit.precio_promocion}
+                            onChange={(e) =>
+                              setFormEdit({ ...formEdit, precio_promocion: e.target.value })
+                            }
+                            className={`${inputClass} mt-2`}
+                          />
+                        )}
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label className="mb-1 block text-xs font-medium">URL de imagen</label>
+                        <input
+                          type="url"
+                          value={formEdit.imagen_url}
+                          onChange={(e) =>
+                            setFormEdit({ ...formEdit, imagen_url: e.target.value })
+                          }
+                          className={inputClass}
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label className="mb-1 block text-xs font-medium">Descripción</label>
+                        <textarea
+                          rows={2}
+                          value={formEdit.descripcion}
+                          onChange={(e) =>
+                            setFormEdit({ ...formEdit, descripcion: e.target.value })
+                          }
+                          className={inputClass}
+                        />
+                      </div>
+
+                      <div className="flex gap-2 sm:col-span-2">
+                        <button
+                          type="button"
+                          disabled={guardandoEdicion}
+                          onClick={() => guardarEdicion(p)}
+                          className="rounded-full bg-[#96644B] px-5 py-2 text-xs font-medium text-white hover:bg-[#B89274]"
+                        >
+                          {guardandoEdicion ? 'Guardando...' : 'Guardar cambios'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditandoId(null)}
+                          className="rounded-full border border-[#96644B] px-5 py-2 text-xs font-medium text-[#96644B]"
+                        >
+                          Cancelar
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </article>
+              ))
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* ==================== PESTAÑA 3: PROMOCIONES ==================== */}
+      {pestana === 'promociones' && (
+        <section className="space-y-4">
+          <div>
+            <h2 className="font-serif text-2xl">Promociones con Animación</h2>
+            <p className="text-xs opacity-80">
+              Activa o desactiva descuentos en cualquier producto. Al activarlo, la tienda muestra
+              el precio anterior tachado y una etiqueta animada con el porcentaje de ahorro.
+            </p>
+          </div>
+
+          {productos.map((p) => (
+            <article key={p.id} className="space-y-3 rounded-2xl bg-[#EAE0D5] p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <strong>{p.nombre}</strong>
+                    <span className="rounded-full bg-white px-2.5 py-0.5 text-xs">
+                      {p.sku_referencia}
+                    </span>
+                    {p.es_promocion && p.precio_promocion && (
+                      <span className="animate-promo-badge rounded-full bg-[#96644B] px-2.5 py-0.5 text-[11px] font-bold text-white">
+                        EN PROMO
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1 text-sm">
+                    Normal: {cop(p.precio)}
+                    {p.es_promocion && p.precio_promocion
+                      ? ` · Oferta actual: ${cop(p.precio_promocion)}`
+                      : ' · Sin promoción'}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (promoProdId === p.id) {
+                      setPromoProdId(null);
+                    } else {
+                      limpiarAvisos();
+                      setPromoProdId(p.id);
+                      setPromoActiva(p.es_promocion);
+                      setPromoValor(p.precio_promocion ? String(p.precio_promocion) : '');
+                    }
+                  }}
+                  className="rounded-full bg-[#96644B] px-4 py-2 text-xs font-medium text-white hover:bg-[#B89274]"
+                >
+                  {p.es_promocion ? 'Editar oferta' : 'Activar oferta'}
+                </button>
+              </div>
+
+              {promoProdId === p.id && (
+                <div className="flex flex-wrap items-center gap-3 rounded-xl bg-[#F5EFE8] p-3 text-xs">
+                  <label className="flex items-center gap-2 font-medium">
+                    <input
+                      type="checkbox"
+                      checked={promoActiva}
+                      onChange={(e) => setPromoActiva(e.target.checked)}
+                    />
+                    Promoción activa
+                  </label>
+
+                  {promoActiva && (
+                    <input
+                      type="number"
+                      min={1}
+                      placeholder={`Menor a ${p.precio}`}
+                      value={promoValor}
+                      onChange={(e) => setPromoValor(e.target.value)}
+                      className="w-44 rounded-lg border border-[#B89274] bg-white px-3 py-1.5 text-sm"
+                    />
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => guardarPromocionRapida(p)}
+                    className="rounded-full bg-[#96644B] px-4 py-1.5 font-medium text-white hover:bg-[#B89274]"
+                  >
+                    Guardar oferta
+                  </button>
+                </div>
+              )}
+            </article>
+          ))}
+        </section>
+      )}
+
+      {/* ==================== PESTAÑA 4: PUBLICIDAD Y CONTACTOS ==================== */}
+      {pestana === 'publicidad' && (
+        <section className="rounded-3xl bg-[#EAE0D5] p-6">
+          <h2 className="font-serif text-2xl">Letrero Deslizante y Propaganda</h2>
+          <p className="mt-1 text-xs opacity-80">
+            Personaliza la cinta superior que se mueve hacia la izquierda y el banner de anuncios.
+          </p>
+
+          <form onSubmit={guardarPublicidad} className="mt-4 space-y-5">
+            <div className="space-y-3 rounded-2xl bg-[#F5EFE8] p-4">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold">
+                  1. Cinta superior deslizante (Contactos, correo y redes)
+                </span>
+                <label className="flex items-center gap-2 text-xs font-medium">
+                  <input
+                    type="checkbox"
+                    checked={config.cinta_activa}
+                    onChange={(e) => setConfig({ ...config, cinta_activa: e.target.checked })}
+                  />
+                  Mostrar cinta
+                </label>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs">Texto del letrero:</label>
+                <input
+                  value={config.cinta_texto}
+                  onChange={(e) => setConfig({ ...config, cinta_texto: e.target.value })}
+                  className={inputClass}
+                />
+              </div>
+
+              <div className="max-w-xs">
+                <label className="mb-1 block text-xs">
+                  Velocidad (segundos por vuelta — 28 es moderada):
+                </label>
+                <input
+                  type="number"
+                  min={10}
+                  max={80}
+                  value={config.cinta_velocidad}
+                  onChange={(e) =>
+                    setConfig({ ...config, cinta_velocidad: Number(e.target.value) })
+                  }
+                  className={inputClass}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-3 rounded-2xl bg-[#F5EFE8] p-4">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold">
+                  2. Banner de Propaganda modificable
+                </span>
+                <label className="flex items-center gap-2 text-xs font-medium">
+                  <input
+                    type="checkbox"
+                    checked={config.propaganda_activa}
+                    onChange={(e) =>
+                      setConfig({ ...config, propaganda_activa: e.target.checked })
+                    }
+                  />
+                  Mostrar propaganda
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs">Etiqueta corta (ej. NUEVO / PROMO)</label>
+                  <input
+                    value={config.propaganda_etiqueta}
+                    onChange={(e) =>
+                      setConfig({ ...config, propaganda_etiqueta: e.target.value })
+                    }
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs">Título principal</label>
+                  <input
+                    value={config.propaganda_titulo}
+                    onChange={(e) =>
+                      setConfig({ ...config, propaganda_titulo: e.target.value })
+                    }
+                    className={inputClass}
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-xs">Subtítulo o detalle adicional</label>
+                  <input
+                    value={config.propaganda_subtitulo}
+                    onChange={(e) =>
+                      setConfig({ ...config, propaganda_subtitulo: e.target.value })
+                    }
+                    className={inputClass}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={guardandoConfig}
+              className="rounded-full bg-[#96644B] px-6 py-2.5 text-sm font-medium text-white hover:bg-[#B89274] disabled:opacity-50"
+            >
+              {guardandoConfig ? 'Guardando...' : 'Guardar publicidad y contactos'}
+            </button>
+          </form>
+        </section>
+      )}
+    </div>
+  );
+}
