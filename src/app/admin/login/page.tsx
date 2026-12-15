@@ -21,10 +21,10 @@ export default function AdminLogin() {
       process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
     );
     const { error: authError } = await sb.auth.signInWithPassword({ email, password });
-    setError(`Error: ${authError.message}`);
+
     setCargando(false);
     if (authError) {
-      setError('Correo o contraseña incorrectos');
+      setError(`No se pudo ingresar: ${authError.message}`);
       return;
     }
     router.replace('/admin/pedidos');
