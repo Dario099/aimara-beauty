@@ -75,6 +75,24 @@ async function ListaPedidos() {
   );
 }
 
+<div className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-[#D5BEA5] pb-4">
+     <span className="font-serif text-xl">AIMARA · Panel Admin</span>
+     <div className="flex gap-2 text-sm">
+       <a
+         href="/admin/productos"
+         className="rounded-full bg-[#96644B] px-4 py-2 text-white hover:bg-[#B89274]"
+       >
+         Gestionar Productos
+       </a>
+       <a
+         href="/"
+         className="rounded-full border border-[#96644B] px-4 py-2 hover:bg-[#EAE0D5]"
+       >
+         Ver Tienda
+       </a>
+     </div>
+   </div>
+
 export default function PedidosPendientes() {
   return (
     <main className="min-h-screen bg-[#F5EFE8] p-6 font-sans text-[#96644B]">
