@@ -108,6 +108,14 @@ export default function TiendaAimaraBeauty() {
     cargarCatalogo();
   }, []);
 
+  useEffect(() => {
+    if (!avisoStock) return;
+    const temporizador = setTimeout(() => {
+      setAvisoStock(null);
+    }, 3000);
+    return () => clearTimeout(temporizador);
+  }, [avisoStock]);
+
   const productosFiltrados = useMemo(() => {
     return productos.filter((p) => {
       const coincideCat =
