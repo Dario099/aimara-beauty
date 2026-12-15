@@ -26,6 +26,16 @@ type ProductoPublico = {
   disponible: boolean;
 };
 
+type ConfigTienda = {
+  cinta_activa: boolean;
+  cinta_texto: string;
+  cinta_velocidad: number;
+  propaganda_activa: boolean;
+  propaganda_etiqueta: string;
+  propaganda_titulo: string;
+  propaganda_subtitulo: string;
+};
+
 type DatosCliente = {
   cedula: string;
   nombre_completo: string;
@@ -51,6 +61,17 @@ export default function TiendaAimaraBeauty() {
   const [busqueda, setBusqueda] = useState('');
   const [cargando, setCargando] = useState(true);
   const [errorCarga, setErrorCarga] = useState<string | null>(null);
+
+  const [publicidad, setPublicidad] = useState<ConfigTienda>({
+    cinta_activa: true,
+    cinta_texto:
+      'WhatsApp: +57 300 000 0000  ·  Correo: aimarabeautysm@gmail.com  ·  Instagram: @aimarabeauty  ·  TikTok: @aimarabeauty  ·  Envíos a toda Colombia',
+    cinta_velocidad: 28,
+    propaganda_activa: true,
+    propaganda_etiqueta: 'OFERTA ESPECIAL',
+    propaganda_titulo: 'Envío gratis por compras superiores a $150.000 COP',
+    propaganda_subtitulo: 'Aprovecha nuestros descuentos en maquillaje y skincare',
+  });
 
   const [carritoAbierto, setCarritoAbierto] = useState(false);
   const [pasoCheckout, setPasoCheckout] = useState<'carrito' | 'datos'>('carrito');
@@ -79,15 +100,17 @@ export default function TiendaAimaraBeauty() {
       setCargando(true);
       setErrorCarga(null);
 
-      const [{ data: prods, error: errProds }, { data: cats }] = await Promise.all([
-        supabase
-          .from('catalogo_publico')
-          .select(
-            'id, sku_referencia, nombre, descripcion, categoria, precio, precio_promocion, es_promocion, imagen_url, disponible'
-          )
-          .order('nombre', { ascending: true }),
-        supabase.from('categories').select('nombre').order('nombre', { ascending: true }),
-      ]);
+      const [{ data: prods, error: errProds }, { data: cats }, { data: cfg }] =
+        await Promise.all([
+          supabase
+            .from('catalogo_publico')
+            .select(
+              'id, sku_referencia, nombre, descripcion, categoria, precio, precio_promocion, es_promocion, imagen_url, disponible'
+            )
+            .order('nombre', { ascending: true }),
+          supabase.from('categories').select('nombre').order('nombre', { ascending: true }),
+          supabase.from('configuracion_tienda').select('*').eq('id', 1).maybeSingle(),
+        ]);
 
       if (errProds) {
         setErrorCarga('No fue posible cargar el catálogo en este momento.');
@@ -100,6 +123,18 @@ export default function TiendaAimaraBeauty() {
       } else if (prods && prods.length > 0) {
         const unicas = Array.from(new Set(prods.map((p: ProductoPublico) => p.categoria)));
         setCategorias(['Todos', ...unicas]);
+      }
+
+      if (cfg) {
+        setPublicidad({
+          cinta_activa: Boolean(cfg.cinta_activa),
+          cinta_texto: cfg.cinta_texto ?? '',
+          cinta_velocidad: Number(cfg.cinta_velocidad) || 28,
+          propaganda_activa: Boolean(cfg.propaganda_activa),
+          propaganda_etiqueta: cfg.propaganda_etiqueta ?? '',
+          propaganda_titulo: cfg.propaganda_titulo ?? '',
+          propaganda_subtitulo: cfg.propaganda_subtitulo ?? '',
+        });
       }
 
       setCargando(false);
@@ -227,6 +262,27 @@ export default function TiendaAimaraBeauty() {
 
   return (
     <div className="min-h-screen bg-[#FAF7F4] text-[#96644B]">
+      {/* 1. Cinta deslizante hacia la izquierda (contactos, correo y redes) */}
+      {publicidad.cinta_activa && publicidad.cinta_texto && (
+        <div className="overflow-hidden bg-[#96644B] py-2 font-sans text-xs tracking-wider text-white">
+          <div
+            className="animate-marquee-izquierda"
+            style={{ animationDuration: `${publicidad.cinta_velocidad || 28}s` }}
+          >
+            <span className="mx-8">{publicidad.cinta_texto}</span>
+            <span className="mx-8" aria-hidden="true">
+              {publicidad.cinta_texto}
+            </span>
+            <span className="mx-8" aria-hidden="true">
+              {publicidad.cinta_texto}
+            </span>
+            <span className="mx-8" aria-hidden="true">
+              {publicidad.cinta_texto}
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Barra superior */}
       <header className="sticky top-0 z-30 border-b border-[#D5BEA5]/60 bg-[#F5EFE8]/95 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4 sm:px-6">
@@ -258,6 +314,27 @@ export default function TiendaAimaraBeauty() {
           </button>
         </div>
       </header>
+
+      {/* 2. Propaganda adicional modificable desde el panel admin */}
+      {publicidad.propaganda_activa && publicidad.propaganda_titulo && (
+        <section className="border-b border-[#D5BEA5]/60 bg-gradient-to-r from-[#EAE0D5] via-[#F5EFE8] to-[#EAE0D5] px-4 py-3 text-center">
+          <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-center gap-2.5">
+            {publicidad.propaganda_etiqueta && (
+              <span className="animate-promo-badge rounded-full bg-[#96644B] px-3 py-0.5 font-sans text-[11px] font-bold uppercase tracking-widest text-white">
+                {publicidad.propaganda_etiqueta}
+              </span>
+            )}
+            <p className="font-serif text-base font-medium text-[#96644B] sm:text-lg">
+              {publicidad.propaganda_titulo}
+            </p>
+            {publicidad.propaganda_subtitulo && (
+              <span className="font-sans text-xs text-[#B28284] sm:text-sm">
+                — {publicidad.propaganda_subtitulo}
+              </span>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* Aviso flotante de disponibilidad máxima */}
       {avisoStock && (
@@ -350,12 +427,26 @@ export default function TiendaAimaraBeauty() {
               <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
                 {productosFiltrados.map((p) => {
                   const tienePromo = p.es_promocion && p.precio_promocion !== null;
-                  const precioFinal = tienePromo ? Number(p.precio_promocion) : Number(p.precio);
+                  const precioFinal = tienePromo
+                    ? Number(p.precio_promocion)
+                    : Number(p.precio);
+                  const porcentajeDescuento =
+                    tienePromo && Number(p.precio) > 0
+                      ? Math.round(
+                          ((Number(p.precio) - Number(p.precio_promocion)) /
+                            Number(p.precio)) *
+                            100
+                        )
+                      : 0;
 
                   return (
                     <article
                       key={p.id}
-                      className="flex flex-col overflow-hidden rounded-3xl border border-[#D5BEA5]/60 bg-white shadow-sm transition hover:shadow-md"
+                      className={`flex flex-col overflow-hidden rounded-3xl border bg-white shadow-sm transition hover:shadow-md ${
+                        tienePromo
+                          ? 'border-[#96644B] ring-1 ring-[#96644B]/25'
+                          : 'border-[#D5BEA5]/60'
+                      }`}
                     >
                       <div className="relative aspect-[4/3] w-full bg-[#F5EFE8]">
                         {p.imagen_url ? (
@@ -375,9 +466,12 @@ export default function TiendaAimaraBeauty() {
                           </div>
                         )}
 
+                        {/* 3. Etiqueta animada para productos en promoción */}
                         {tienePromo && (
-                          <span className="absolute left-3 top-3 rounded-full bg-[#B28284] px-3 py-1 font-sans text-xs font-medium text-white">
-                            Promoción
+                          <span className="animate-promo-badge absolute left-3 top-3 z-10 rounded-full bg-[#96644B] px-3 py-1 font-sans text-xs font-bold tracking-wider text-white">
+                            {porcentajeDescuento > 0
+                              ? `-${porcentajeDescuento}% PROMO`
+                              : 'PROMOCIÓN'}
                           </span>
                         )}
 
