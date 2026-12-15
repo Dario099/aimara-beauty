@@ -4,21 +4,20 @@ import { z } from 'zod';
 import { getAdminClient } from '@/lib/supabase';
 import { notificarAsesoraNuevoPedido } from '@/lib/notificaciones';
 
-
 const ENVIO_TARIFA = 15000;          // COP, ajusta a tu tarifa real
 const ENVIO_GRATIS_DESDE = 250000;   // COP
 
 const checkoutSchema = z.object({
-  nombre_completo: z.string().trim().min(5).max(120),
+  nombre_completo: z.string().trim().min(5, 'El nombre debe tener al menos 5 caracteres').max(120),
   cedula: z.string().trim().regex(/^\d{6,10}$/, 'La cédula debe tener entre 6 y 10 dígitos'),
   telefono: z.string().trim().regex(/^3\d{9}$/, 'Teléfono celular de 10 dígitos (inicia en 3)'),
   email: z.string().trim().email('Correo electrónico inválido'),
-  departamento: z.string().trim().min(2),
-  ciudad: z.string().trim().min(2),
-  direccion: z.string().trim().min(5).max(200),
+  departamento: z.string().trim().min(2, 'Ingresa el departamento'),
+  ciudad: z.string().trim().min(2, 'Ingresa la ciudad'),
+  direccion: z.string().trim().min(5, 'La dirección debe tener al menos 5 caracteres').max(200),
   items: z
     .array(z.object({ sku: z.string().min(1).max(40), cantidad: z.number().int().min(1).max(50) }))
-    .min(1)
+    .min(1, 'El carrito está vacío')
     .max(30),
 });
 
@@ -33,9 +32,24 @@ const errorServidor = () =>
   NextResponse.json({ error: 'Error de servidor, intenta de nuevo.' }, { status: 500 });
 
 export async function POST(req: Request) {
-  const parsed = checkoutSchema.safeParse(await req.json().catch(() => null));
+  const bodyCrudo = await req.json().catch(() => null);
+  const payloadNormalizado =
+    bodyCrudo &&
+    typeof bodyCrudo === 'object' &&
+    'cliente' in bodyCrudo &&
+    bodyCrudo.cliente &&
+    typeof bodyCrudo.cliente === 'object'
+      ? { ...(bodyCrudo.cliente as Record<string, unknown>), items: bodyCrudo.items }
+      : bodyCrudo;
+
+  const parsed = checkoutSchema.safeParse(payloadNormalizado);
   if (!parsed.success) {
-    return NextResponse.json({ error: parsed.error.issues[0].message }, { status: 400 });
+    const issue = parsed.error.issues[0];
+    const campo = issue.path.join('.');
+    return NextResponse.json(
+      { error: campo ? `Campo "${campo}": ${issue.message}` : issue.message },
+      { status: 400 }
+    );
   }
   const datos = parsed.data;
   const supa = getAdminClient();
