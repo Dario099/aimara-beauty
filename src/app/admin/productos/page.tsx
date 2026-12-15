@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { createBrowserClient } from '@supabase/ssr';
 
 type ProductoAdmin = {
@@ -27,12 +27,53 @@ type ConfigTienda = {
   propaganda_subtitulo: string;
 };
 
+type FormEdicionProducto = {
+  nombre: string;
+  categoria: string;
+  precio: string;
+  stock: string;
+  es_promocion: boolean;
+  precio_promocion: string;
+  imagen_url: string;
+  descripcion: string;
+};
+
 const sb = createBrowserClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
 );
 
 const cop = (n: number) => `$${Math.round(n).toLocaleString('es-CO')} COP`;
+
+function obtenerPrefijoCategoria(cat: string): string {
+  const limpia = cat
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toUpperCase();
+
+  if (limpia === 'MAKEUP') return 'MK';
+  const soloAlfanumerico = limpia.replace(/[^A-Z0-9]/g, '');
+  return soloAlfanumerico.slice(0, 3) || 'PRD';
+}
+
+function generarSkuAutomatico(cat: string, lista: ProductoAdmin[]): string {
+  const prefijo = obtenerPrefijoCategoria(cat);
+  const patron = new RegExp(`^${prefijo}-(\\d+)$`, 'i');
+  let maximo = 0;
+
+  for (const item of lista) {
+    const coincidencia = item.sku_referencia.trim().match(patron);
+    if (coincidencia) {
+      const numero = parseInt(coincidencia[1], 10);
+      if (!Number.isNaN(numero) && numero > maximo) {
+        maximo = numero;
+      }
+    }
+  }
+
+  return `${prefijo}-${String(maximo + 1).padStart(3, '0')}`;
+}
 
 export default function AdminProductos() {
   const [autorizado, setAutorizado] = useState(false);
@@ -54,13 +95,21 @@ export default function AdminProductos() {
   });
   const [guardandoConfig, setGuardandoConfig] = useState(false);
 
-  // Estado para editar promoción de un producto existente
-  const [editandoPromoId, setEditandoPromoId] = useState<string | null>(null);
-  const [promoActivaEdit, setPromoActivaEdit] = useState(false);
-  const [promoPrecioEdit, setPromoPrecioEdit] = useState('');
+  // Estado para edición completa de un producto existente
+  const [editandoId, setEditandoId] = useState<string | null>(null);
+  const [guardandoEdicion, setGuardandoEdicion] = useState(false);
+  const [formEdit, setFormEdit] = useState<FormEdicionProducto>({
+    nombre: '',
+    categoria: 'Makeup',
+    precio: '',
+    stock: '0',
+    es_promocion: false,
+    precio_promocion: '',
+    imagen_url: '',
+    descripcion: '',
+  });
 
-  // Formulario nuevo producto
-  const [sku, setSku] = useState('');
+  // Formulario nuevo producto (la referencia se calcula sola)
   const [nombre, setNombre] = useState('');
   const [descripcion, setDescripcion] = useState('');
   const [categoria, setCategoria] = useState('Makeup');
@@ -71,8 +120,14 @@ export default function AdminProductos() {
   const [imagenUrl, setImagenUrl] = useState('');
 
   const [guardando, setGuardando] = useState(false);
+  const [eliminandoId, setEliminandoId] = useState<string | null>(null);
   const [mensaje, setMensaje] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const skuAutomatico = useMemo(
+    () => generarSkuAutomatico(categoria, productos),
+    [categoria, productos]
+  );
 
   async function cargarDatos() {
     setCargando(true);
@@ -171,14 +226,16 @@ export default function AdminProductos() {
     const promoNum = esPromocion ? Number(precioPromocion) : null;
     const stockNum = Number(stock);
 
-    if (esPromocion && (!promoNum || promoNum >= precioNum)) {
-      setError('El precio de promoción debe ser menor al precio normal.');
+    if (esPromocion && (!promoNum || promoNum <= 0 || promoNum >= precioNum)) {
+      setError('El precio de promoción debe ser mayor a 0 y menor al precio normal.');
       return;
     }
 
+    const skuGenerado = generarSkuAutomatico(categoria, productos);
+
     setGuardando(true);
     const { error: errInsert } = await sb.from('products').insert({
-      sku_referencia: sku.trim().toUpperCase(),
+      sku_referencia: skuGenerado,
       nombre: nombre.trim(),
       descripcion: descripcion.trim() || null,
       categoria,
@@ -196,7 +253,6 @@ export default function AdminProductos() {
       return;
     }
 
-    setSku('');
     setNombre('');
     setDescripcion('');
     setPrecio('');
@@ -204,53 +260,123 @@ export default function AdminProductos() {
     setPrecioPromocion('');
     setStock('10');
     setImagenUrl('');
-    setMensaje('Producto creado correctamente y visible en la tienda.');
+    setMensaje(`Producto creado con referencia automática ${skuGenerado}.`);
     await cargarDatos();
   }
 
-  async function guardarPromocionProducto(prod: ProductoAdmin) {
+  function abrirEdicion(p: ProductoAdmin) {
+    if (editandoId === p.id) {
+      setEditandoId(null);
+      return;
+    }
     setError(null);
     setMensaje(null);
-    const promoNum = promoActivaEdit ? Number(promoPrecioEdit) : null;
+    setEditandoId(p.id);
+    setFormEdit({
+      nombre: p.nombre,
+      categoria: p.categoria,
+      precio: String(p.precio),
+      stock: String(p.stock),
+      es_promocion: p.es_promocion,
+      precio_promocion: p.precio_promocion ? String(p.precio_promocion) : '',
+      imagen_url: p.imagen_url ?? '',
+      descripcion: p.descripcion ?? '',
+    });
+  }
 
-    if (promoActivaEdit && (!promoNum || promoNum <= 0 || promoNum >= prod.precio)) {
+  async function guardarEdicion(p: ProductoAdmin) {
+    setError(null);
+    setMensaje(null);
+
+    const nombreLimpio = formEdit.nombre.trim();
+    const precioNum = Number(formEdit.precio);
+    const stockNum = Number(formEdit.stock);
+    const promoNum = formEdit.es_promocion ? Number(formEdit.precio_promocion) : null;
+
+    if (!nombreLimpio) {
+      setError('El nombre del producto no puede quedar vacío.');
+      return;
+    }
+    if (Number.isNaN(precioNum) || precioNum <= 0) {
+      setError('Ingresa un precio normal válido mayor a 0.');
+      return;
+    }
+    if (Number.isNaN(stockNum) || stockNum < 0) {
+      setError('El stock no puede ser negativo.');
+      return;
+    }
+    if (formEdit.es_promocion && (!promoNum || promoNum <= 0 || promoNum >= precioNum)) {
       setError('El precio de promoción debe ser mayor a 0 y menor al precio normal.');
       return;
     }
 
+    setGuardandoEdicion(true);
     const { error: errUpd } = await sb
       .from('products')
       .update({
-        es_promocion: promoActivaEdit,
+        nombre: nombreLimpio,
+        categoria: formEdit.categoria,
+        precio: precioNum,
+        stock: stockNum,
+        es_promocion: formEdit.es_promocion,
         precio_promocion: promoNum,
+        imagen_url: formEdit.imagen_url.trim() || null,
+        descripcion: formEdit.descripcion.trim() || null,
         actualizado_en: new Date().toISOString(),
       })
-      .eq('id', prod.id);
+      .eq('id', p.id);
+    setGuardandoEdicion(false);
 
     if (errUpd) {
-      setError(`No se pudo actualizar la promoción: ${errUpd.message}`);
+      setError(`No se pudo actualizar el producto: ${errUpd.message}`);
       return;
     }
 
-    setEditandoPromoId(null);
-    setMensaje(`Promoción actualizada para ${prod.nombre}.`);
+    setEditandoId(null);
+    setMensaje(`Producto ${p.sku_referencia} actualizado correctamente.`);
     await cargarDatos();
   }
 
-  async function actualizarCampo(
-    id: string,
-    cambios: Partial<Pick<ProductoAdmin, 'stock' | 'precio' | 'activo'>>
-  ) {
+  async function alternarVisibilidad(p: ProductoAdmin) {
     setError(null);
     const { error: errUpd } = await sb
       .from('products')
-      .update({ ...cambios, actualizado_en: new Date().toISOString() })
-      .eq('id', id);
+      .update({ activo: !p.activo, actualizado_en: new Date().toISOString() })
+      .eq('id', p.id);
 
     if (errUpd) {
-      setError(`No se pudo actualizar: ${errUpd.message}`);
+      setError(`No se pudo cambiar la visibilidad: ${errUpd.message}`);
       return;
     }
+    await cargarDatos();
+  }
+
+  async function borrarProducto(p: ProductoAdmin) {
+    const confirmado = window.confirm(
+      `¿Seguro que deseas eliminar "${p.nombre}" (${p.sku_referencia})? Esta acción no se puede deshacer.`
+    );
+    if (!confirmado) return;
+
+    setError(null);
+    setMensaje(null);
+    setEliminandoId(p.id);
+
+    const { error: errDel } = await sb.from('products').delete().eq('id', p.id);
+    setEliminandoId(null);
+
+    if (errDel) {
+      if (errDel.code === '23503') {
+        setError(
+          `No se puede borrar "${p.nombre}" porque ya tiene pedidos asociados. Usa el botón "Oculto" para retirarlo de la tienda.`
+        );
+      } else {
+        setError(`No se pudo borrar el producto: ${errDel.message}`);
+      }
+      return;
+    }
+
+    if (editandoId === p.id) setEditandoId(null);
+    setMensaje(`Producto ${p.sku_referencia} eliminado.`);
     await cargarDatos();
   }
 
@@ -322,8 +448,7 @@ export default function AdminProductos() {
           </p>
 
           <form onSubmit={guardarPublicidad} className="mt-4 space-y-5">
-            {/* Cinta deslizante hacia la izquierda */}
-            <div className="rounded-2xl bg-[#F5EFE8] p-4 space-y-3">
+            <div className="space-y-3 rounded-2xl bg-[#F5EFE8] p-4">
               <div className="flex items-center justify-between">
                 <span className="text-sm font-semibold">
                   1. Cinta deslizante superior (Contactos, correo y redes)
@@ -367,8 +492,7 @@ export default function AdminProductos() {
               </div>
             </div>
 
-            {/* Propaganda adicional modificable */}
-            <div className="rounded-2xl bg-[#F5EFE8] p-4 space-y-3">
+            <div className="space-y-3 rounded-2xl bg-[#F5EFE8] p-4">
               <div className="flex items-center justify-between">
                 <span className="text-sm font-semibold">
                   2. Banner de Propaganda adicional (Modificable)
@@ -431,17 +555,20 @@ export default function AdminProductos() {
 
         {/* SECCIÓN 2: Agregar nuevo producto */}
         <section className="rounded-3xl bg-[#EAE0D5] p-6">
-          <h2 className="font-serif text-2xl">Agregar nuevo producto</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-serif text-2xl">Agregar nuevo producto</h2>
+            <span className="rounded-full bg-white px-3.5 py-1 text-xs font-semibold text-[#96644B]">
+              Referencia automática asignada: {skuAutomatico}
+            </span>
+          </div>
 
           <form onSubmit={crearProducto} className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label className="mb-1 block text-xs font-medium">Referencia / SKU *</label>
+              <label className="mb-1 block text-xs font-medium">Referencia / SKU (Automática)</label>
               <input
-                required
-                placeholder="Ej: MK-004"
-                value={sku}
-                onChange={(e) => setSku(e.target.value)}
-                className={inputClass}
+                readOnly
+                value={skuAutomatico}
+                className={`${inputClass} cursor-not-allowed bg-[#F5EFE8] font-semibold`}
               />
             </div>
 
@@ -565,119 +692,205 @@ export default function AdminProductos() {
                 disabled={guardando}
                 className="rounded-full bg-[#96644B] px-6 py-2.5 text-sm font-medium text-white hover:bg-[#B89274] disabled:opacity-50"
               >
-                {guardando ? 'Guardando producto...' : 'Guardar producto'}
+                {guardando ? 'Guardando producto...' : `Guardar producto (${skuAutomatico})`}
               </button>
             </div>
           </form>
         </section>
 
-        {/* SECCIÓN 3: Inventario actual y promociones */}
+        {/* SECCIÓN 3: Inventario actual — Editar, Ocultar o Borrar */}
         <section className="space-y-3">
           <h2 className="font-serif text-2xl">Inventario y Promociones ({productos.length})</h2>
           {cargando ? (
             <p className="text-sm">Cargando inventario...</p>
+          ) : productos.length === 0 ? (
+            <p className="rounded-2xl bg-[#EAE0D5] p-6 text-sm">
+              Aún no hay productos registrados.
+            </p>
           ) : (
             productos.map((p) => (
-              <article key={p.id} className="rounded-2xl bg-[#EAE0D5] p-4 space-y-3">
+              <article key={p.id} className="space-y-3 rounded-2xl bg-[#EAE0D5] p-4">
                 <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <strong>{p.nombre}</strong>
-                      <span className="rounded-full bg-white px-2 py-0.5 text-xs">
-                        {p.sku_referencia}
-                      </span>
-                      <span className="text-xs opacity-75">· {p.categoria}</span>
-                      {p.es_promocion && p.precio_promocion && (
-                        <span className="animate-promo-badge rounded-full bg-[#96644B] px-2.5 py-0.5 text-[11px] font-semibold text-white">
-                          EN PROMO
+                  <div className="flex items-start gap-3">
+                    {p.imagen_url && (
+                      <img
+                        src={p.imagen_url}
+                        alt={p.nombre}
+                        className="h-14 w-14 rounded-xl object-cover"
+                      />
+                    )}
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <strong>{p.nombre}</strong>
+                        <span className="rounded-full bg-white px-2.5 py-0.5 text-xs font-semibold">
+                          {p.sku_referencia}
                         </span>
-                      )}
+                        <span className="text-xs opacity-75">· {p.categoria}</span>
+                        {p.es_promocion && p.precio_promocion && (
+                          <span className="animate-promo-badge rounded-full bg-[#96644B] px-2.5 py-0.5 text-[11px] font-semibold text-white">
+                            EN PROMO
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-1 text-sm">
+                        Precio: {cop(p.precio)}
+                        {p.es_promocion && p.precio_promocion
+                          ? ` → Promo: ${cop(p.precio_promocion)}`
+                          : ''}
+                        {' · '}
+                        <span>Stock: {p.stock} und.</span>
+                      </p>
                     </div>
-                    <p className="mt-1 text-sm">
-                      Precio: {cop(p.precio)}
-                      {p.es_promocion && p.precio_promocion
-                        ? ` → Promo: ${cop(p.precio_promocion)}`
-                        : ''}
-                    </p>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2 text-sm">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
                     <button
                       type="button"
-                      onClick={() => {
-                        if (editandoPromoId === p.id) {
-                          setEditandoPromoId(null);
-                        } else {
-                          setEditandoPromoId(p.id);
-                          setPromoActivaEdit(p.es_promocion);
-                          setPromoPrecioEdit(
-                            p.precio_promocion ? String(p.precio_promocion) : ''
-                          );
-                        }
-                      }}
-                      className="rounded-full border border-[#96644B] px-3 py-1 text-xs font-medium hover:bg-white"
+                      onClick={() => abrirEdicion(p)}
+                      className="rounded-full border border-[#96644B] bg-white px-3.5 py-1.5 font-medium text-[#96644B] hover:bg-[#F5EFE8]"
                     >
-                      {p.es_promocion ? 'Editar Promo' : '+ Poner Promo'}
+                      {editandoId === p.id ? 'Cerrar edición' : 'Editar'}
                     </button>
 
-                    <label className="flex items-center gap-1 text-xs">
-                      Stock:
-                      <input
-                        type="number"
-                        min={0}
-                        defaultValue={p.stock}
-                        onBlur={(e) => {
-                          const val = Number(e.target.value);
-                          if (!Number.isNaN(val) && val !== p.stock) {
-                            actualizarCampo(p.id, { stock: val });
-                          }
-                        }}
-                        className="w-20 rounded-lg border border-[#B89274] bg-white px-2 py-1 text-sm"
-                      />
-                    </label>
-
                     <button
                       type="button"
-                      onClick={() => actualizarCampo(p.id, { activo: !p.activo })}
-                      className={`rounded-full px-3 py-1 text-xs text-white ${
+                      onClick={() => alternarVisibilidad(p)}
+                      className={`rounded-full px-3.5 py-1.5 font-medium text-white ${
                         p.activo ? 'bg-[#96644B]' : 'bg-gray-500'
                       }`}
                     >
                       {p.activo ? 'Visible' : 'Oculto'}
                     </button>
-                  </div>
-                </div>
-
-                {/* Subpanel desplegable para configurar la promoción del producto */}
-                {editandoPromoId === p.id && (
-                  <div className="flex flex-wrap items-center gap-3 rounded-xl bg-[#F5EFE8] p-3 text-xs">
-                    <label className="flex items-center gap-2 font-medium">
-                      <input
-                        type="checkbox"
-                        checked={promoActivaEdit}
-                        onChange={(e) => setPromoActivaEdit(e.target.checked)}
-                      />
-                      Activar promoción
-                    </label>
-
-                    {promoActivaEdit && (
-                      <input
-                        type="number"
-                        min={1}
-                        placeholder={`Menor a ${p.precio}`}
-                        value={promoPrecioEdit}
-                        onChange={(e) => setPromoPrecioEdit(e.target.value)}
-                        className="w-40 rounded-lg border border-[#B89274] bg-white px-2.5 py-1.5 text-sm"
-                      />
-                    )}
 
                     <button
                       type="button"
-                      onClick={() => guardarPromocionProducto(p)}
-                      className="rounded-full bg-[#96644B] px-4 py-1.5 font-medium text-white hover:bg-[#B89274]"
+                      disabled={eliminandoId === p.id}
+                      onClick={() => borrarProducto(p)}
+                      className="rounded-full border border-red-300 bg-red-50 px-3.5 py-1.5 font-medium text-red-700 hover:bg-red-100 disabled:opacity-50"
                     >
-                      Aplicar
+                      {eliminandoId === p.id ? 'Borrando...' : 'Borrar'}
                     </button>
+                  </div>
+                </div>
+
+                {/* Formulario desplegable para editar todos los datos del producto */}
+                {editandoId === p.id && (
+                  <div className="grid grid-cols-1 gap-3 rounded-2xl bg-[#F5EFE8] p-4 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-xs font-medium">Nombre del producto</label>
+                      <input
+                        value={formEdit.nombre}
+                        onChange={(e) => setFormEdit({ ...formEdit, nombre: e.target.value })}
+                        className={inputClass}
+                      />
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-xs font-medium">Categoría</label>
+                      <select
+                        value={formEdit.categoria}
+                        onChange={(e) =>
+                          setFormEdit({ ...formEdit, categoria: e.target.value })
+                        }
+                        className={inputClass}
+                      >
+                        {categorias.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-xs font-medium">Precio normal (COP)</label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={formEdit.precio}
+                        onChange={(e) => setFormEdit({ ...formEdit, precio: e.target.value })}
+                        className={inputClass}
+                      />
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-xs font-medium">Stock (unidades)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={formEdit.stock}
+                        onChange={(e) => setFormEdit({ ...formEdit, stock: e.target.value })}
+                        className={inputClass}
+                      />
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="flex items-center gap-2 text-xs font-medium">
+                        <input
+                          type="checkbox"
+                          checked={formEdit.es_promocion}
+                          onChange={(e) =>
+                            setFormEdit({ ...formEdit, es_promocion: e.target.checked })
+                          }
+                        />
+                        Producto en promoción (activa etiqueta animada)
+                      </label>
+                      {formEdit.es_promocion && (
+                        <input
+                          type="number"
+                          min={1}
+                          placeholder={`Menor a ${formEdit.precio || p.precio}`}
+                          value={formEdit.precio_promocion}
+                          onChange={(e) =>
+                            setFormEdit({ ...formEdit, precio_promocion: e.target.value })
+                          }
+                          className={`${inputClass} mt-2`}
+                        />
+                      )}
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="mb-1 block text-xs font-medium">URL de imagen</label>
+                      <input
+                        type="url"
+                        placeholder="https://..."
+                        value={formEdit.imagen_url}
+                        onChange={(e) =>
+                          setFormEdit({ ...formEdit, imagen_url: e.target.value })
+                        }
+                        className={inputClass}
+                      />
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="mb-1 block text-xs font-medium">Descripción</label>
+                      <textarea
+                        rows={2}
+                        value={formEdit.descripcion}
+                        onChange={(e) =>
+                          setFormEdit({ ...formEdit, descripcion: e.target.value })
+                        }
+                        className={inputClass}
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap gap-2 sm:col-span-2">
+                      <button
+                        type="button"
+                        disabled={guardandoEdicion}
+                        onClick={() => guardarEdicion(p)}
+                        className="rounded-full bg-[#96644B] px-5 py-2 text-xs font-medium text-white hover:bg-[#B89274] disabled:opacity-50"
+                      >
+                        {guardandoEdicion ? 'Guardando...' : 'Guardar cambios'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditandoId(null)}
+                        className="rounded-full border border-[#96644B] px-5 py-2 text-xs font-medium text-[#96644B] hover:bg-white"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
                   </div>
                 )}
               </article>
