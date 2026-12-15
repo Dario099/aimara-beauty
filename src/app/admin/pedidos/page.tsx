@@ -1,10 +1,12 @@
 import { Suspense } from 'react';
 import { cookies } from 'next/headers';
+import { connection } from 'next/server';
 import { createServerClient } from '@supabase/ssr';
 import { getAdminClient } from '@/lib/supabase';
 import { PanelAdminUnificado, type PedidoFila } from './PanelAdminUnificado';
 
 async function ContenidoAdmin() {
+  await connection();
   const almacen = await cookies();
   const sb = createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
