@@ -27,8 +27,7 @@ export default function AdminLogin() {
       setError(`No se pudo ingresar: ${authError.message}`);
       return;
     }
-    router.replace('/admin/pedidos');
-    router.refresh();
+    window.location.href = '/admin/pedidos';
   }
 
   const campo =
