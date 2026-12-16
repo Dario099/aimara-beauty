@@ -1,73 +1,88 @@
 'use client';
+
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 
-const METODOS = ['NEQUI', 'BANCOLOMBIA', 'DAVIVIENDA', 'EFECTIVO'] as const;
-type Metodo = (typeof METODOS)[number];
-
-export function ConfirmarPago({ numero }: { numero: string }) {
+export function ConfirmarPago({
+  numero,
+  onConfirmado,
+}: {
+  numero: string;
+  onConfirmado?: (metodoFinal: string) => void;
+}) {
   const router = useRouter();
-  const [metodo, setMetodo] = useState<Metodo>('NEQUI');
-  const [estado, setEstado] = useState<{ tipo: 'idle' | 'cargando' | 'ok' | 'error'; texto?: string }>({
-    tipo: 'idle',
-  });
+  const [metodo, setMetodo] = useState('Nequi');
+  const [otroDetalle, setOtroDetalle] = useState('');
+  const [enviando, setEnviando] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  async function confirmar() {
-    const ok = window.confirm(
-      `¿Confirmas que recibiste el pago de ${numero} por ${metodo}? Esto descuenta inventario y emite la factura.`
-    );
-    if (!ok) return;
+  async function manejarConfirmacion() {
+    setError(null);
+    setEnviando(true);
+    try {
+      const res = await fetch(
+        `/api/admin/pedidos/${encodeURIComponent(numero)}/confirmar`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            metodo_pago: metodo,
+            metodo_pago_otro: metodo === 'Otro' ? otroDetalle.trim() : '',
+          }),
+        }
+      );
 
-    setEstado({ tipo: 'cargando' });
-    const res = await fetch(`/api/admin/pedidos/${numero}/confirmar`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ metodo }),
-    });
-    const json = await res.json().catch(() => ({}));
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data?.error || 'No se pudo confirmar el pago.');
+        return;
+      }
 
-    if (!res.ok) {
-      setEstado({ tipo: 'error', texto: json.error ?? 'Error al confirmar' });
-      return;
+      onConfirmado?.(data.metodo_pago ?? metodo);
+      router.refresh();
+    } catch {
+      setError('Error de conexión al confirmar el pago.');
+    } finally {
+      setEnviando(false);
     }
-    setEstado({
-      tipo: 'ok',
-      texto: json.pdf === 'listo' ? `Factura ${json.factura} emitida` : `Factura ${json.factura} emitida (PDF pendiente)`,
-    });
-    router.refresh();
   }
 
-  const bloqueado = estado.tipo === 'cargando' || estado.tipo === 'ok';
-
   return (
-    <div className="flex flex-wrap items-center gap-3">
-      <select
-        value={metodo}
-        onChange={(e) => setMetodo(e.target.value as Metodo)}
-        disabled={bloqueado}
-        className="rounded-full border border-[#B89274] bg-white px-3 py-2 text-sm"
-      >
-        {METODOS.map((m) => (
-          <option key={m} value={m}>
-            {m}
-          </option>
-        ))}
-      </select>
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <select
+          value={metodo}
+          onChange={(e) => setMetodo(e.target.value)}
+          className="rounded-full border border-[#B89274] bg-white px-4 py-2 text-xs font-medium text-[#96644B] outline-none focus:border-[#96644B]"
+        >
+          <option value="Nequi">Nequi</option>
+          <option value="Daviplata">Daviplata</option>
+          <option value="Transferencia Bancolombia">Transferencia Bancolombia</option>
+          <option value="Efectivo / Contraentrega">Efectivo / Contraentrega</option>
+          <option value="Otro">Otro</option>
+        </select>
 
-      <button
-        type="button"
-        onClick={confirmar}
-        disabled={bloqueado}
-        className="rounded-full bg-[#96644B] px-5 py-2 text-sm text-white hover:bg-[#B89274] disabled:opacity-50"
-      >
-        {estado.tipo === 'cargando' ? 'Confirmando…' : 'Confirmar Pago Recibido'}
-      </button>
+        {metodo === 'Otro' && (
+          <input
+            type="text"
+            value={otroDetalle}
+            onChange={(e) => setOtroDetalle(e.target.value)}
+            placeholder="¿Cuál? (opcional)"
+            className="w-48 rounded-full border border-[#B89274] bg-white px-3.5 py-2 text-xs text-[#96644B] outline-none focus:border-[#96644B]"
+          />
+        )}
 
-      {estado.texto && (
-        <span className={`text-sm ${estado.tipo === 'error' ? 'text-red-700' : 'text-[#96644B]'}`}>
-          {estado.texto}
-        </span>
-      )}
+        <button
+          type="button"
+          disabled={enviando}
+          onClick={manejarConfirmacion}
+          className="rounded-full bg-[#96644B] px-5 py-2 text-xs font-medium text-white transition hover:bg-[#B89274] disabled:opacity-50"
+        >
+          {enviando ? 'Confirmando...' : 'Confirmar pago'}
+        </button>
+      </div>
+
+      {error && <p className="text-xs text-red-700">{error}</p>}
     </div>
   );
 }

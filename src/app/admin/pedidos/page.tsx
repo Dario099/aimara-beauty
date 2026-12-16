@@ -67,7 +67,7 @@ async function ContenidoAdmin() {
   const { data } = await getAdminClient()
     .from('orders')
     .select(
-      'numero_orden,subtotal,envio,total,estado_pago,creado_en,' +
+      'numero_orden,subtotal,envio,total,estado_pago,metodo_pago,creado_en,' +
         'customers(nombre_completo,cedula,telefono,email,direccion,ciudad,departamento),' +
         'order_items(sku_referencia,nombre_producto,cantidad,precio_unitario)'
     )

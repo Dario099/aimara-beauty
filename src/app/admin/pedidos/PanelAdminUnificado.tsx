@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useRouter } from 'next/navigation';
 import { createBrowserClient } from '@supabase/ssr';
 import { ConfirmarPago } from './ConfirmarPago';
 
@@ -10,6 +11,7 @@ export type PedidoFila = {
   envio?: number;
   total: number;
   estado_pago: string;
+  metodo_pago?: string | null;
   creado_en: string;
   customers: {
     nombre_completo: string;
@@ -102,6 +104,43 @@ function generarSkuAutomatico(cat: string, lista: ProductoAdmin[]): string {
   return `${prefijo}-${String(maximo + 1).padStart(3, '0')}`;
 }
 
+function construirUrlWhatsappPedido(p: PedidoFila): string {
+  const telCrudo = (p.customers?.telefono ?? '').replace(/\D/g, '');
+  const telColombia = telCrudo.startsWith('57') ? telCrudo : `57${telCrudo}`;
+  const nombreCliente = p.customers?.nombre_completo ?? 'cliente';
+
+  const detalleBolsa = p.order_items
+    .map((item) => {
+      const precioLinea = item.precio_unitario
+        ? ` — ${cop(Number(item.precio_unitario) * Number(item.cantidad))}`
+        : '';
+      return `• ${item.cantidad} x ${item.nombre_producto} (Ref. ${item.sku_referencia})${precioLinea}`;
+    })
+    .join('\n');
+
+  const lineasMensaje = [
+    `¡Hola *${nombreCliente}*! ✨ Te escribimos de *AIMARA BEAUTY* sobre tu pedido pendiente *${p.numero_orden}*.`,
+    '',
+    '🛍️ *Resumen de tu bolsa:*',
+    detalleBolsa,
+    '',
+    p.subtotal !== undefined ? `• Subtotal: ${cop(Number(p.subtotal))}` : null,
+    p.envio !== undefined
+      ? `• Envío: ${Number(p.envio) === 0 ? 'GRATIS' : cop(Number(p.envio))}`
+      : null,
+    `💰 *Total del pedido:* ${cop(Number(p.total))}`,
+    p.customers?.direccion
+      ? `📍 *Entrega:* ${p.customers.direccion}, ${p.customers.ciudad}, ${p.customers.departamento}`
+      : null,
+    '',
+    'Por favor confírmanos por este medio si deseas continuar con tu pedido para enviarte los datos de pago y coordinar tu envío. 💖',
+  ]
+    .filter((linea): linea is string => linea !== null)
+    .join('\n');
+
+  return `https://wa.me/${telColombia}?text=${encodeURIComponent(lineasMensaje)}`;
+}
+
 export function PanelAdminUnificado({
   pedidos,
   adminEmail,
@@ -109,8 +148,11 @@ export function PanelAdminUnificado({
   pedidos: PedidoFila[];
   adminEmail: string;
 }) {
+  const router = useRouter();
   const [pestana, setPestana] = useState<PestanaAdmin>('pedidos');
   const [filtroPedidos, setFiltroPedidos] = useState<'PENDIENTE_PAGO' | 'PAGADO'>('PENDIENTE_PAGO');
+  const [listaPedidos, setListaPedidos] = useState<PedidoFila[]>(pedidos);
+  const [eliminandoPedido, setEliminandoPedido] = useState<string | null>(null);
 
   const [cargando, setCargando] = useState(true);
   const [productos, setProductos] = useState<ProductoAdmin[]>([]);
@@ -155,7 +197,7 @@ export function PanelAdminUnificado({
     descripcion: '',
   });
 
-  // Edición rápida de promoción desde la pestaña Promociones
+  // Edición rápida de promoción
   const [promoProdId, setPromoProdId] = useState<string | null>(null);
   const [promoActiva, setPromoActiva] = useState(false);
   const [promoValor, setPromoValor] = useState('');
@@ -164,18 +206,22 @@ export function PanelAdminUnificado({
   const [mensaje, setMensaje] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    setListaPedidos(pedidos);
+  }, [pedidos]);
+
   const skuAutomatico = useMemo(
     () => generarSkuAutomatico(categoria, productos),
     [categoria, productos]
   );
 
   const pedidosPendientes = useMemo(
-    () => pedidos.filter((p) => p.estado_pago === 'PENDIENTE_PAGO'),
-    [pedidos]
+    () => listaPedidos.filter((p) => p.estado_pago === 'PENDIENTE_PAGO'),
+    [listaPedidos]
   );
   const pedidosPagados = useMemo(
-    () => pedidos.filter((p) => p.estado_pago !== 'PENDIENTE_PAGO'),
-    [pedidos]
+    () => listaPedidos.filter((p) => p.estado_pago !== 'PENDIENTE_PAGO'),
+    [listaPedidos]
   );
   const productosEnPromo = useMemo(
     () => productos.filter((p) => p.es_promocion && p.precio_promocion !== null),
@@ -219,6 +265,36 @@ export function PanelAdminUnificado({
     setMensaje(null);
   }
 
+  async function borrarPedidoCompleto(numeroOrden: string) {
+    const confirmado = window.confirm(
+      `¿Seguro que deseas borrar por completo el pedido ${numeroOrden} de la página y de la base de datos? Esta acción no se puede deshacer.`
+    );
+    if (!confirmado) return;
+
+    limpiarAvisos();
+    setEliminandoPedido(numeroOrden);
+
+    try {
+      const res = await fetch(`/api/admin/pedidos/${encodeURIComponent(numeroOrden)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json();
+
+      if (!res.ok) {
+        setError(data?.error || 'No se pudo eliminar el pedido.');
+        return;
+      }
+
+      setListaPedidos((prev) => prev.filter((item) => item.numero_orden !== numeroOrden));
+      setMensaje(`Pedido ${numeroOrden} eliminado de la base de datos.`);
+      router.refresh();
+    } catch {
+      setError('Error de conexión al eliminar el pedido.');
+    } finally {
+      setEliminandoPedido(null);
+    }
+  }
+
   async function crearCategoria() {
     const limpia = nuevaCategoria.trim();
     if (!limpia) return;
@@ -230,7 +306,9 @@ export function PanelAdminUnificado({
     }
     setNuevaCategoria('');
     setCategoria(limpia);
-    setMensaje(`Categoría "${limpia}" creada. Referencia asignada: ${obtenerPrefijoCategoria(limpia)}-001.`);
+    setMensaje(
+      `Categoría "${limpia}" creada. Referencia asignada: ${obtenerPrefijoCategoria(limpia)}-001.`
+    );
     await cargarCatalogoAdmin();
   }
 
@@ -562,7 +640,7 @@ export function PanelAdminUnificado({
             <div>
               <h2 className="font-serif text-2xl">Gestión de Pedidos</h2>
               <p className="text-xs opacity-80">
-                Revisa los datos de envío y confirma los pagos recibidos
+                Responde por WhatsApp al cliente, confirma los pagos recibidos o elimina pedidos
               </p>
             </div>
 
@@ -603,7 +681,7 @@ export function PanelAdminUnificado({
               {listaPedidosMostrados.map((p) => (
                 <article key={p.numero_orden} className="rounded-2xl bg-[#EAE0D5] p-5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <strong className="text-base">{p.numero_orden}</strong>
                       <span
                         className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
@@ -614,6 +692,11 @@ export function PanelAdminUnificado({
                       >
                         {p.estado_pago}
                       </span>
+                      {p.metodo_pago && (
+                        <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-medium text-[#96644B]">
+                          Pago: {p.metodo_pago}
+                        </span>
+                      )}
                     </div>
                     <strong className="text-base">{cop(Number(p.total))}</strong>
                   </div>
@@ -635,11 +718,57 @@ export function PanelAdminUnificado({
                     ))}
                   </ul>
 
-                  {p.estado_pago === 'PENDIENTE_PAGO' && (
-                    <div className="mt-4">
-                      <ConfirmarPago numero={p.numero_orden} />
-                    </div>
-                  )}
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+                    {p.estado_pago === 'PENDIENTE_PAGO' ? (
+                      <div className="flex flex-wrap items-center gap-3">
+                        <ConfirmarPago
+                          numero={p.numero_orden}
+                          onConfirmado={(metodoFinal) => {
+                            setListaPedidos((prev) =>
+                              prev.map((item) =>
+                                item.numero_orden === p.numero_orden
+                                  ? {
+                                      ...item,
+                                      estado_pago: 'PAGADO',
+                                      metodo_pago: metodoFinal,
+                                    }
+                                  : item
+                              )
+                            );
+                            setMensaje(
+                              `Pago confirmado para ${p.numero_orden} (${metodoFinal}).`
+                            );
+                          }}
+                        />
+
+                        {p.customers?.telefono && (
+                          <a
+                            href={construirUrlWhatsappPedido(p)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="rounded-full bg-[#25D366] px-4 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-[#1ebe5d]"
+                          >
+                            Responder por WhatsApp
+                          </a>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="text-xs opacity-75">
+                        Pedido confirmado y descontado de inventario
+                      </span>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={eliminandoPedido === p.numero_orden}
+                      onClick={() => borrarPedidoCompleto(p.numero_orden)}
+                      className="rounded-full border border-red-300 bg-red-50 px-4 py-2 text-xs font-medium text-red-700 transition hover:bg-red-100 disabled:opacity-50"
+                    >
+                      {eliminandoPedido === p.numero_orden
+                        ? 'Borrando...'
+                        : 'Borrar pedido'}
+                    </button>
+                  </div>
                 </article>
               ))}
             </div>
@@ -650,7 +779,6 @@ export function PanelAdminUnificado({
       {/* ==================== PESTAÑA 2: PRODUCTOS Y CATEGORÍAS ==================== */}
       {pestana === 'productos' && (
         <section className="space-y-8">
-          {/* Bloque A: Crear Categoría */}
           <div className="rounded-3xl bg-[#EAE0D5] p-6">
             <h2 className="font-serif text-2xl">1. Categorías del Catálogo</h2>
             <p className="mt-1 text-xs opacity-80">
@@ -673,7 +801,6 @@ export function PanelAdminUnificado({
             </div>
           </div>
 
-          {/* Bloque B: Agregar Producto */}
           <div className="rounded-3xl bg-[#EAE0D5] p-6">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="font-serif text-2xl">2. Agregar Nuevo Producto</h2>
@@ -801,7 +928,6 @@ export function PanelAdminUnificado({
             </form>
           </div>
 
-          {/* Bloque C: Listado para Editar, Ocultar o Borrar */}
           <div className="space-y-3">
             <h2 className="font-serif text-2xl">
               3. Catálogo Actual — Editar o Borrar ({productos.length})
