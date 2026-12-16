@@ -1,76 +1,285 @@
 'use client';
-import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+
+import { useEffect, useSyncExternalStore } from 'react';
 
 export type ItemCarrito = {
+  clave: string;
   sku: string;
   nombre: string;
   precio: number;
   precio_promocion: number | null;
   es_promocion: boolean;
   imagen_url: string | null;
+  tono_id: string | null;
+  tono_nombre: string | null;
+  tono_color: string | null;
   cantidad: number;
 };
 
-export const MENSAJE_TOPE = 'Has alcanzado la cantidad máxima disponible para este pedido';
-
-export const precioVigente = (i: Pick<ItemCarrito, 'precio' | 'precio_promocion' | 'es_promocion'>) =>
-  i.es_promocion && i.precio_promocion ? i.precio_promocion : i.precio;
-
-/** Pregunta al servidor si hay `cantidad` unidades. Solo recibe sí/no, nunca el stock. */
-async function hayDisponibilidad(sku: string, cantidad: number): Promise<boolean> {
-  const res = await fetch('/api/availability', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sku, cantidad }),
-  });
-  return res.ok && (await res.json()).ok === true;
-}
-
-type Carrito = {
-  items: ItemCarrito[];
-  /** 'tope' → mostrar MENSAJE_TOPE en la UI (sin revelar inventario). */
-  agregar: (p: Omit<ItemCarrito, 'cantidad'>) => Promise<'ok' | 'tope'>;
-  cambiarCantidad: (sku: string, cantidad: number) => Promise<'ok' | 'tope'>;
-  quitar: (sku: string) => void;
-  vaciar: () => void;
+export type NuevoItemCarrito = {
+  sku: string;
+  nombre: string;
+  precio: number;
+  precio_promocion: number | null;
+  es_promocion: boolean;
+  imagen_url: string | null;
+  tono_id?: string | null;
+  tono_nombre?: string | null;
+  tono_color?: string | null;
 };
 
-export const useCarrito = create<Carrito>()(
-  persist(
-    (set, get) => ({
-      items: [],
+export const MENSAJE_TOPE = 'Ya agregaste la cantidad máxima disponible en inventario.';
+const STORAGE_KEY = 'aimara_carrito_v1';
+const VACIO: ItemCarrito[] = [];
 
-      cambiarCantidad: async (sku, cantidad) => {
-        if (cantidad < 1) {
-          get().quitar(sku);
-          return 'ok';
-        }
-        if (!(await hayDisponibilidad(sku, cantidad))) return 'tope';
-        set((s) => ({
-          items: s.items.map((i) => (i.sku === sku ? { ...i, cantidad } : i)),
-        }));
-        return 'ok';
-      },
+let estado: ItemCarrito[] = VACIO;
+let hidratado = false;
+const listeners = new Set<() => void>();
 
-      agregar: async (p) => {
-        const existente = get().items.find((i) => i.sku === p.sku);
-        if (existente) return get().cambiarCantidad(p.sku, existente.cantidad + 1);
-        if (!(await hayDisponibilidad(p.sku, 1))) return 'tope';
-        set((s) => ({ items: [...s.items, { ...p, cantidad: 1 }] }));
-        return 'ok';
-      },
+function construirClave(sku: string, tonoId?: string | null): string {
+  return `${sku}::${tonoId ?? 'base'}`;
+}
 
-      quitar: (sku) => set((s) => ({ items: s.items.filter((i) => i.sku !== sku) })),
-      vaciar: () => set({ items: [] }),
-    }),
-    { name: 'aimara-cart' }
-  )
-);
+function emitir() {
+  for (const fn of listeners) fn();
+}
 
-/** Totales solo para mostrar. El servidor recalcula precio y total al iniciar el pago. */
-export function resumen(items: ItemCarrito[]) {
-  const subtotal = items.reduce((a, i) => a + precioVigente(i) * i.cantidad, 0);
-  const ahorro = items.reduce((a, i) => a + (i.precio - precioVigente(i)) * i.cantidad, 0);
+function normalizarItems(crudo: unknown): ItemCarrito[] {
+  if (!Array.isArray(crudo)) return [];
+  const salida: ItemCarrito[] = [];
+  for (const raw of crudo) {
+    if (!raw || typeof raw !== 'object') continue;
+    const obj = raw as Record<string, unknown>;
+    const sku = typeof obj.sku === 'string' ? obj.sku : '';
+    const nombre = typeof obj.nombre === 'string' ? obj.nombre : '';
+    if (!sku || !nombre) continue;
+    const tonoId = typeof obj.tono_id === 'string' ? obj.tono_id : null;
+    const cantidad =
+      typeof obj.cantidad === 'number' && Number.isInteger(obj.cantidad) && obj.cantidad > 0
+        ? obj.cantidad
+        : 1;
+    salida.push({
+      clave: typeof obj.clave === 'string' ? obj.clave : construirClave(sku, tonoId),
+      sku,
+      nombre,
+      precio: Number(obj.precio) || 0,
+      precio_promocion:
+        obj.precio_promocion === null || obj.precio_promocion === undefined
+          ? null
+          : Number(obj.precio_promocion),
+      es_promocion: Boolean(obj.es_promocion),
+      imagen_url: typeof obj.imagen_url === 'string' ? obj.imagen_url : null,
+      tono_id: tonoId,
+      tono_nombre: typeof obj.tono_nombre === 'string' ? obj.tono_nombre : null,
+      tono_color: typeof obj.tono_color === 'string' ? obj.tono_color : null,
+      cantidad,
+    });
+  }
+  return salida;
+}
+
+function guardarEnStorage(items: ItemCarrito[]) {
+  estado = items;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+    } catch {
+      // Ignorar si el almacenamiento está lleno o bloqueado
+    }
+  }
+  emitir();
+}
+
+function hidratarDesdeStorage() {
+  if (hidratado || typeof window === 'undefined') return;
+  hidratado = true;
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    estado = normalizarItems(parsed);
+    emitir();
+  } catch {
+    estado = [];
+  }
+}
+
+function suscribir(callback: () => void) {
+  listeners.add(callback);
+
+  const onStorage = (e: StorageEvent) => {
+    if (e.key !== STORAGE_KEY) return;
+    try {
+      estado = e.newValue ? normalizarItems(JSON.parse(e.newValue)) : [];
+      emitir();
+    } catch {
+      // Ignorar datos inválidos entre pestañas
+    }
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('storage', onStorage);
+  }
+
+  return () => {
+    listeners.delete(callback);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('storage', onStorage);
+    }
+  };
+}
+
+function obtenerSnapshot(): ItemCarrito[] {
+  return estado;
+}
+
+export function precioVigente(
+  item: Pick<ItemCarrito, 'precio' | 'precio_promocion' | 'es_promocion'>
+): number {
+  return item.es_promocion && item.precio_promocion !== null
+    ? Number(item.precio_promocion)
+    : Number(item.precio);
+}
+
+export function resumen(items: ItemCarrito[]): { subtotal: number; ahorro: number } {
+  let subtotal = 0;
+  let ahorro = 0;
+
+  for (const item of items) {
+    const normal = Number(item.precio);
+    const vigente = precioVigente(item);
+    subtotal += vigente * item.cantidad;
+    if (normal > vigente) {
+      ahorro += (normal - vigente) * item.cantidad;
+    }
+  }
+
   return { subtotal, ahorro };
+}
+
+async function verificarStock(
+  sku: string,
+  tonoId: string | null,
+  cantidadDeseada: number
+): Promise<'ok' | 'tope' | 'agotado'> {
+  try {
+    const params = new URLSearchParams({
+      sku,
+      cantidad: String(cantidadDeseada),
+    });
+    if (tonoId) params.set('tono_id', tonoId);
+
+    const res = await fetch(`/api/stock?${params.toString()}`, {
+      cache: 'no-store',
+    });
+    if (!res.ok) return 'tope';
+    const data = (await res.json()) as { ok?: boolean; motivo?: string };
+    if (data.ok) return 'ok';
+    if (data.motivo === 'agotado') return 'agotado';
+    return 'tope';
+  } catch {
+    return 'tope';
+  }
+}
+
+export async function agregarAlCarrito(
+  nuevo: NuevoItemCarrito
+): Promise<'ok' | 'tope' | 'agotado'> {
+  hidratarDesdeStorage();
+  const tonoId = nuevo.tono_id ?? null;
+  const clave = construirClave(nuevo.sku, tonoId);
+  const existente = estado.find((i) => i.clave === clave);
+  const cantidadDeseada = (existente?.cantidad ?? 0) + 1;
+
+  const check = await verificarStock(nuevo.sku, tonoId, cantidadDeseada);
+  if (check !== 'ok') return check;
+
+  if (existente) {
+    guardarEnStorage(
+      estado.map((i) =>
+        i.clave === clave
+          ? {
+              ...i,
+              cantidad: cantidadDeseada,
+              imagen_url: nuevo.imagen_url ?? i.imagen_url,
+              precio: nuevo.precio,
+              precio_promocion: nuevo.precio_promocion,
+              es_promocion: nuevo.es_promocion,
+              tono_nombre: nuevo.tono_nombre ?? i.tono_nombre,
+              tono_color: nuevo.tono_color ?? i.tono_color,
+            }
+          : i
+      )
+    );
+  } else {
+    guardarEnStorage([
+      ...estado,
+      {
+        clave,
+        sku: nuevo.sku,
+        nombre: nuevo.nombre,
+        precio: nuevo.precio,
+        precio_promocion: nuevo.precio_promocion,
+        es_promocion: nuevo.es_promocion,
+        imagen_url: nuevo.imagen_url,
+        tono_id: tonoId,
+        tono_nombre: nuevo.tono_nombre ?? null,
+        tono_color: nuevo.tono_color ?? null,
+        cantidad: 1,
+      },
+    ]);
+  }
+
+  return 'ok';
+}
+
+export async function cambiarCantidadCarrito(
+  claveOSku: string,
+  nuevaCantidad: number
+): Promise<'ok' | 'tope' | 'agotado'> {
+  hidratarDesdeStorage();
+  const item = estado.find((i) => i.clave === claveOSku || i.sku === claveOSku);
+  if (!item) return 'ok';
+
+  if (nuevaCantidad <= 0) {
+    guardarEnStorage(estado.filter((i) => i.clave !== item.clave));
+    return 'ok';
+  }
+
+  if (nuevaCantidad > item.cantidad) {
+    const check = await verificarStock(item.sku, item.tono_id, nuevaCantidad);
+    if (check !== 'ok') return check;
+  }
+
+  guardarEnStorage(
+    estado.map((i) => (i.clave === item.clave ? { ...i, cantidad: nuevaCantidad } : i))
+  );
+  return 'ok';
+}
+
+export function quitarDelCarrito(claveOSku: string) {
+  hidratarDesdeStorage();
+  const item = estado.find((i) => i.clave === claveOSku || i.sku === claveOSku);
+  if (!item) return;
+  guardarEnStorage(estado.filter((i) => i.clave !== item.clave));
+}
+
+export function vaciarCarrito() {
+  guardarEnStorage([]);
+}
+
+export function useCarrito() {
+  const items = useSyncExternalStore(suscribir, obtenerSnapshot, () => VACIO);
+
+  useEffect(() => {
+    hidratarDesdeStorage();
+  }, []);
+
+  return {
+    items,
+    agregar: agregarAlCarrito,
+    cambiarCantidad: cambiarCantidadCarrito,
+    quitar: quitarDelCarrito,
+    vaciar: vaciarCarrito,
+  };
 }

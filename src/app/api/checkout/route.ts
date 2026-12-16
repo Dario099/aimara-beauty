@@ -13,14 +13,24 @@ const checkoutSchema = z.object({
   ciudad: z.string().trim().min(2, 'Ingresa la ciudad'),
   direccion: z.string().trim().min(5, 'La dirección debe tener al menos 5 caracteres').max(200),
   items: z
-    .array(z.object({ sku: z.string().min(1).max(40), cantidad: z.number().int().min(1).max(50) }))
+    .array(
+      z.object({
+        sku: z.string().min(1).max(40),
+        cantidad: z.number().int().min(1).max(50),
+        tono_id: z.string().uuid().nullable().optional(),
+      })
+    )
     .min(1, 'Tu bolsa está vacía')
     .max(30),
 });
 
-const sinDisponibilidad = () =>
+const sinDisponibilidad = (detalle?: string) =>
   NextResponse.json(
-    { error: 'Uno de los productos ya no tiene disponibilidad suficiente. Revisa tu bolsa.' },
+    {
+      error:
+        detalle ||
+        'Uno de los productos o tonos ya no tiene disponibilidad suficiente. Revisa tu bolsa.',
+    },
     { status: 409 }
   );
 
@@ -49,15 +59,28 @@ export async function POST(req: Request) {
   const datos = parsed.data;
   const supa = getAdminClient();
 
-  const cantidades = new Map<string, number>();
+  const cantidadesPorClave = new Map<
+    string,
+    { sku: string; tono_id: string | null; cantidad: number }
+  >();
+  const skusUnicos = new Set<string>();
+
   for (const i of datos.items) {
-    cantidades.set(i.sku, (cantidades.get(i.sku) ?? 0) + i.cantidad);
+    const tonoId = i.tono_id ?? null;
+    const clave = `${i.sku}::${tonoId ?? 'base'}`;
+    skusUnicos.add(i.sku);
+    const prev = cantidadesPorClave.get(clave);
+    if (prev) {
+      prev.cantidad += i.cantidad;
+    } else {
+      cantidadesPorClave.set(clave, { sku: i.sku, tono_id: tonoId, cantidad: i.cantidad });
+    }
   }
 
   const { data: productos, error: errProd } = await supa
     .from('products')
     .select('id, sku_referencia, nombre, precio, precio_promocion, es_promocion, stock, activo')
-    .in('sku_referencia', [...cantidades.keys()]);
+    .in('sku_referencia', [...skusUnicos]);
 
   if (errProd) {
     return NextResponse.json(
@@ -66,32 +89,78 @@ export async function POST(req: Request) {
     );
   }
 
+  const productIds = (productos ?? []).map((p) => p.id);
+  const { data: todosLosTonos, error: errTonos } =
+    productIds.length > 0
+      ? await supa
+          .from('product_tones')
+          .select('id, product_id, nombre, color_hex, stock')
+          .in('product_id', productIds)
+      : { data: [], error: null };
+
+  if (errTonos) {
+    return NextResponse.json(
+      { error: `Error consultando tonos: ${errTonos.message}` },
+      { status: 500 }
+    );
+  }
+
   let subtotal = 0;
   const lineas: {
     product_id: string;
+    tone_id: string | null;
+    tono_nombre: string | null;
     sku_referencia: string;
     nombre_producto: string;
     cantidad: number;
     precio_unitario: number;
   }[] = [];
 
-  for (const [sku, cantidad] of cantidades) {
-    const p = productos?.find((x) => x.sku_referencia === sku);
-    if (!p || !p.activo || p.stock < cantidad) return sinDisponibilidad();
+  for (const entry of cantidadesPorClave.values()) {
+    const p = productos?.find((x) => x.sku_referencia === entry.sku);
+    if (!p || !p.activo) return sinDisponibilidad();
+
+    const tonosDelProducto = (todosLosTonos ?? []).filter((t) => t.product_id === p.id);
+    let toneIdFinal: string | null = null;
+    let tonoNombreFinal: string | null = null;
+    let nombreMostrar = p.nombre;
+
+    if (tonosDelProducto.length > 0) {
+      if (!entry.tono_id) {
+        return sinDisponibilidad(`Debes seleccionar un tono para "${p.nombre}".`);
+      }
+      const tono = tonosDelProducto.find((t) => t.id === entry.tono_id);
+      if (!tono) {
+        return sinDisponibilidad(`El tono seleccionado para "${p.nombre}" ya no existe.`);
+      }
+      if (tono.stock < entry.cantidad) {
+        const etiquetaTono = tono.nombre?.trim() || tono.color_hex;
+        return sinDisponibilidad(
+          `El tono "${etiquetaTono}" de "${p.nombre}" no tiene disponibilidad suficiente.`
+        );
+      }
+      toneIdFinal = tono.id;
+      tonoNombreFinal = tono.nombre?.trim() || tono.color_hex;
+      nombreMostrar = `${p.nombre} (Tono: ${tonoNombreFinal})`;
+    } else {
+      if (p.stock < entry.cantidad) return sinDisponibilidad();
+    }
 
     const unitario =
       p.es_promocion && p.precio_promocion ? Number(p.precio_promocion) : Number(p.precio);
-    subtotal += unitario * cantidad;
+    subtotal += unitario * entry.cantidad;
+
     lineas.push({
       product_id: p.id,
+      tone_id: toneIdFinal,
+      tono_nombre: tonoNombreFinal,
       sku_referencia: p.sku_referencia,
-      nombre_producto: p.nombre,
-      cantidad,
+      nombre_producto: nombreMostrar,
+      cantidad: entry.cantidad,
       precio_unitario: unitario,
     });
   }
 
-  // Sin recargo automático de envío en la orden ni en la factura
   const envio = 0;
   const total = subtotal;
 

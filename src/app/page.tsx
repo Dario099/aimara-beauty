@@ -13,6 +13,16 @@ import {
   type ResumenPedido,
 } from '@/components/checkout/ConfirmacionPedido';
 
+type TonoPublico = {
+  id: string;
+  product_id: string;
+  nombre: string | null;
+  color_hex: string;
+  imagen_url: string | null;
+  orden: number;
+  disponible: boolean;
+};
+
 type ProductoPublico = {
   id: string;
   sku_referencia: string;
@@ -50,6 +60,18 @@ type DatosCliente = {
   departamento: string;
   ciudad: string;
   direccion: string;
+};
+
+type SlideProducto = {
+  key: string;
+  imagen_url: string;
+  tonoId: string | null;
+};
+
+type ConfirmacionRepetirTono = {
+  producto: ProductoPublico;
+  tono: TonoPublico;
+  cantidadActual: number;
 };
 
 const supabase = createClient(
@@ -124,9 +146,383 @@ function RevelarAlBajar({
   );
 }
 
+function TarjetaProducto({
+  p,
+  tonos,
+  mostrarMarca,
+  agregando,
+  onAgregar,
+}: {
+  p: ProductoPublico;
+  tonos: TonoPublico[];
+  mostrarMarca: boolean;
+  agregando: boolean;
+  onAgregar: (producto: ProductoPublico, tono: TonoPublico | null) => void;
+}) {
+  const tienePromo = p.es_promocion && p.precio_promocion !== null;
+  const precioFinal = tienePromo ? Number(p.precio_promocion) : Number(p.precio);
+  const porcentajeDescuento =
+    tienePromo && Number(p.precio) > 0
+      ? Math.round(((Number(p.precio) - Number(p.precio_promocion)) / Number(p.precio)) * 100)
+      : 0;
+
+  const tieneTonos = tonos.length > 0;
+
+  const slides = useMemo<SlideProducto[]>(() => {
+    const lista: SlideProducto[] = [];
+    const urlsTonos = new Set<string>();
+
+    for (const t of tonos) {
+      if (t.imagen_url) {
+        urlsTonos.add(t.imagen_url);
+      }
+    }
+
+    if (p.imagen_url && (tonos.length === 0 || !urlsTonos.has(p.imagen_url))) {
+      lista.push({ key: 'principal', imagen_url: p.imagen_url, tonoId: null });
+    }
+
+    for (const t of tonos) {
+      if (t.imagen_url) {
+        lista.push({ key: t.id, imagen_url: t.imagen_url, tonoId: t.id });
+      }
+    }
+
+    return lista;
+  }, [p.imagen_url, tonos]);
+
+  const primerTonoDisponible = useMemo(
+    () => tonos.find((t) => t.disponible) ?? null,
+    [tonos]
+  );
+
+  const [tonoSeleccionadoId, setTonoSeleccionadoId] = useState<string | null>(
+    () => primerTonoDisponible?.id ?? null
+  );
+  const [slideIdx, setSlideIdx] = useState<number>(() => {
+    if (primerTonoDisponible) {
+      const idx = slides.findIndex((s) => s.tonoId === primerTonoDisponible.id);
+      if (idx >= 0) return idx;
+    }
+    return 0;
+  });
+  const [vistaTonoAgotadoId, setVistaTonoAgotadoId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!tieneTonos) {
+      setTonoSeleccionadoId(null);
+      setVistaTonoAgotadoId(null);
+      return;
+    }
+    const actual = tonos.find((t) => t.id === tonoSeleccionadoId);
+    if (!actual || !actual.disponible) {
+      setTonoSeleccionadoId(primerTonoDisponible?.id ?? null);
+    }
+  }, [tonos, tieneTonos, tonoSeleccionadoId, primerTonoDisponible]);
+
+  useEffect(() => {
+    if (slideIdx >= slides.length && slides.length > 0) {
+      setSlideIdx(0);
+    }
+  }, [slides.length, slideIdx]);
+
+  const tonoSeleccionado = tieneTonos
+    ? tonos.find((t) => t.id === tonoSeleccionadoId && t.disponible) ?? null
+    : null;
+
+  const vistaTonoAgotado = vistaTonoAgotadoId
+    ? tonos.find((t) => t.id === vistaTonoAgotadoId && !t.disponible) ?? null
+    : null;
+
+  function irASlide(nuevoIdx: number) {
+    if (slides.length === 0) return;
+    const total = slides.length;
+    const idxNormalizado = ((nuevoIdx % total) + total) % total;
+    setSlideIdx(idxNormalizado);
+
+    const slide = slides[idxNormalizado];
+    if (slide.tonoId) {
+      const tonoDelSlide = tonos.find((t) => t.id === slide.tonoId);
+      if (tonoDelSlide) {
+        if (tonoDelSlide.disponible) {
+          setTonoSeleccionadoId(tonoDelSlide.id);
+          setVistaTonoAgotadoId(null);
+        } else {
+          // Solo visualiza la imagen del tono agotado; no lo selecciona para compra
+          setVistaTonoAgotadoId(tonoDelSlide.id);
+        }
+      }
+    } else {
+      setVistaTonoAgotadoId(null);
+    }
+  }
+
+  function seleccionarTono(t: TonoPublico) {
+    if (!t.disponible) return;
+    setTonoSeleccionadoId(t.id);
+    setVistaTonoAgotadoId(null);
+
+    if (t.imagen_url) {
+      const idx = slides.findIndex((s) => s.tonoId === t.id);
+      if (idx >= 0) {
+        setSlideIdx(idx);
+      }
+    } else if (p.imagen_url) {
+      const idxPrincipal = slides.findIndex((s) => s.tonoId === null);
+      if (idxPrincipal >= 0) {
+        setSlideIdx(idxPrincipal);
+      }
+    }
+  }
+
+  const botonDeshabilitado =
+    !p.disponible ||
+    agregando ||
+    Boolean(vistaTonoAgotado) ||
+    (tieneTonos && !tonoSeleccionado);
+
+  const textoBoton = !p.disponible
+    ? 'Agotado'
+    : vistaTonoAgotado
+    ? 'Tono agotado'
+    : agregando
+    ? 'Verificando...'
+    : tieneTonos && !tonoSeleccionado
+    ? 'Elige un tono'
+    : 'Agregar a bolsa';
+
+  return (
+    <article
+      className={`flex w-full flex-col overflow-hidden rounded-2xl border bg-white shadow-xs transition duration-300 hover:-translate-y-0.5 hover:shadow-md sm:rounded-3xl ${
+        tienePromo
+          ? 'border-[#96644B] ring-1 ring-[#96644B]/25'
+          : 'border-[#D5BEA5]/60'
+      }`}
+    >
+      {/* Contenedor de imagen cuadrada para mantener máxima nitidez */}
+      <div className="group relative aspect-square w-full overflow-hidden bg-[#F5EFE8]">
+        {slides.length > 0 ? (
+          <>
+            {slides.map((slide, i) => {
+              const activo = i === slideIdx;
+              return (
+                <img
+                  key={slide.key}
+                  src={slide.imagen_url}
+                  alt={p.nombre}
+                  decoding="async"
+                  className={`absolute inset-0 h-full w-full object-cover object-center transition-all duration-500 ease-out will-change-transform ${
+                    activo
+                      ? 'z-[1] scale-100 opacity-100'
+                      : 'pointer-events-none z-0 scale-[1.03] opacity-0'
+                  }`}
+                />
+              );
+            })}
+
+            {slides.length > 1 && (
+              <>
+                <button
+                  type="button"
+                  aria-label="Imagen anterior"
+                  onClick={() => irASlide(slideIdx - 1)}
+                  className="absolute left-2 top-1/2 z-20 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full bg-white/85 text-[#96644B] shadow-sm backdrop-blur-xs transition hover:bg-white sm:h-8 sm:w-8"
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    className="h-4 w-4"
+                  >
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  aria-label="Siguiente imagen"
+                  onClick={() => irASlide(slideIdx + 1)}
+                  className="absolute right-2 top-1/2 z-20 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full bg-white/85 text-[#96644B] shadow-sm backdrop-blur-xs transition hover:bg-white sm:h-8 sm:w-8"
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    className="h-4 w-4"
+                  >
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+                  </svg>
+                </button>
+
+                <div className="absolute bottom-2 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-black/25 px-2 py-1 backdrop-blur-xs">
+                  {slides.map((s, i) => (
+                    <button
+                      key={s.key}
+                      type="button"
+                      aria-label={`Ver imagen ${i + 1}`}
+                      onClick={() => irASlide(i)}
+                      className={`h-1.5 rounded-full transition-all duration-300 ${
+                        i === slideIdx ? 'w-4 bg-white' : 'w-1.5 bg-white/60 hover:bg-white'
+                      }`}
+                    />
+                  ))}
+                </div>
+              </>
+            )}
+          </>
+        ) : (
+          <div className="flex h-full w-full flex-col items-center justify-center p-3 text-center sm:p-4">
+            <span className="font-serif text-base tracking-[0.18em] text-[#B89274] sm:text-xl sm:tracking-[0.2em]">
+              AIMARA
+            </span>
+            <span className="mt-1 text-[10px] uppercase tracking-widest text-[#96644B]/60 sm:text-[11px]">
+              {p.categoria}
+            </span>
+          </div>
+        )}
+
+        {tienePromo && (
+          <span className="animate-promo-badge absolute left-2 top-2 z-20 rounded-full bg-[#96644B] px-2 py-0.5 font-sans text-[10px] font-bold tracking-wider text-white sm:left-3 sm:top-3 sm:px-3 sm:py-1 sm:text-xs">
+            {porcentajeDescuento > 0 ? `-${porcentajeDescuento}%` : 'PROMO'}
+          </span>
+        )}
+
+        {!p.disponible ? (
+          <span className="absolute right-2 top-2 z-20 rounded-full bg-[#96644B]/90 px-2 py-0.5 font-sans text-[10px] text-white sm:right-3 sm:top-3 sm:px-3 sm:py-1 sm:text-xs">
+            Agotado
+          </span>
+        ) : vistaTonoAgotado ? (
+          <span className="absolute right-2 top-2 z-20 rounded-full bg-red-700/90 px-2.5 py-0.5 font-sans text-[10px] font-medium text-white sm:right-3 sm:top-3 sm:px-3 sm:py-1 sm:text-xs">
+            Tono agotado
+          </span>
+        ) : null}
+      </div>
+
+      <div className="flex flex-1 flex-col justify-between p-3.5 sm:p-5">
+        <div>
+          <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-[#B28284] sm:text-xs">
+            <span className="font-medium uppercase tracking-wider">
+              {obtenerEtiquetaCategoria(p.categoria)}
+            </span>
+
+            {mostrarMarca && (
+              <span className="rounded-full bg-[#F5EFE8] px-2 py-0.5 font-semibold text-[#96644B]">
+                {p.marca}
+              </span>
+            )}
+
+            <span className="ml-auto opacity-75">{p.sku_referencia}</span>
+          </div>
+
+          <h2 className="mt-1.5 font-serif text-base leading-snug text-[#96644B] sm:mt-2 sm:text-xl">
+            {p.nombre}
+          </h2>
+          {p.descripcion && (
+            <p className="mt-1.5 line-clamp-2 font-sans text-xs text-[#96644B]/75 sm:mt-2 sm:text-sm">
+              {p.descripcion}
+            </p>
+          )}
+
+          {/* Selector circular de tonos */}
+          {tieneTonos && (
+            <div className="mt-3 sm:mt-4">
+              <p className="mb-2 font-sans text-[11px] font-medium text-[#96644B]/80">
+                Tonos disponibles:
+              </p>
+              <div className="flex flex-wrap items-start gap-2.5">
+                {tonos.map((t) => {
+                  const seleccionado = !vistaTonoAgotado && tonoSeleccionado?.id === t.id;
+                  const estaEnVistaAgotado = vistaTonoAgotado?.id === t.id;
+
+                  return (
+                    <div
+                      key={t.id}
+                      className="flex w-12 flex-col items-center text-center sm:w-14"
+                    >
+                      <button
+                        type="button"
+                        disabled={!t.disponible}
+                        aria-label={
+                          t.disponible
+                            ? t.nombre || 'Seleccionar tono'
+                            : `${t.nombre || 'Tono'} agotado`
+                        }
+                        title={
+                          t.disponible
+                            ? t.nombre || 'Tono disponible'
+                            : `${t.nombre || 'Tono'} — agotado`
+                        }
+                        onClick={() => seleccionarTono(t)}
+                        style={{ backgroundColor: t.color_hex }}
+                        className={`relative h-7 w-7 rounded-full border-2 transition-all duration-300 sm:h-8 sm:w-8 ${
+                          !t.disponible
+                            ? `cursor-not-allowed opacity-50 ${
+                                estaEnVistaAgotado
+                                  ? 'border-red-700 ring-2 ring-red-200'
+                                  : 'border-[#D5BEA5]'
+                              }`
+                            : seleccionado
+                            ? 'scale-110 border-white ring-2 ring-[#96644B] ring-offset-1'
+                            : 'border-[#D5BEA5] hover:scale-105 hover:border-[#96644B]'
+                        }`}
+                      >
+                        {!t.disponible && (
+                          <span className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                            <span className="h-[2px] w-full -rotate-45 rounded-full bg-red-800/80" />
+                          </span>
+                        )}
+                      </button>
+
+                      {t.nombre && (
+                        <span className="mt-1 line-clamp-1 w-full font-sans text-[10px] leading-tight text-[#96644B]">
+                          {t.nombre}
+                        </span>
+                      )}
+
+                      {!t.disponible && (
+                        <span className="mt-0.5 font-sans text-[9px] font-semibold leading-tight text-red-700">
+                          Tono agotado
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="mt-3.5 sm:mt-5">
+          <div className="flex flex-wrap items-baseline gap-1.5 sm:gap-2">
+            <span className="font-sans text-sm font-semibold text-[#96644B] sm:text-lg">
+              {cop(precioFinal)}
+            </span>
+            {tienePromo && (
+              <span className="font-sans text-[11px] text-[#96644B]/50 line-through sm:text-xs">
+                {cop(Number(p.precio))}
+              </span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            disabled={botonDeshabilitado}
+            onClick={() => onAgregar(p, tonoSeleccionado)}
+            className="mt-2.5 w-full rounded-full bg-[#96644B] px-3 py-2 font-sans text-xs font-medium text-white transition hover:bg-[#B89274] disabled:cursor-not-allowed disabled:bg-[#D5BEA5] sm:mt-4 sm:px-5 sm:py-2.5 sm:text-sm"
+          >
+            {textoBoton}
+          </button>
+        </div>
+      </div>
+    </article>
+  );
+}
+
 export default function TiendaAimaraBeauty() {
   const [mounted, setMounted] = useState(false);
   const [productos, setProductos] = useState<ProductoPublico[]>([]);
+  const [tonosPorProducto, setTonosPorProducto] = useState<Record<string, TonoPublico[]>>({});
   const [categorias, setCategorias] = useState<string[]>(['Todos']);
   const [marcas, setMarcas] = useState<string[]>([]);
   const [vistaCatalogo, setVistaCatalogo] = useState<'categorias' | 'marcas'>('categorias');
@@ -137,7 +533,6 @@ export default function TiendaAimaraBeauty() {
   const [configCargada, setConfigCargada] = useState(false);
   const [errorCarga, setErrorCarga] = useState<string | null>(null);
 
-  // Arrancan en false para evitar cualquier parpadeo antes de leer Supabase
   const [publicidad, setPublicidad] = useState<ConfigTienda>({
     cinta_activa: false,
     cinta_texto: '',
@@ -158,6 +553,8 @@ export default function TiendaAimaraBeauty() {
   const [pasoCheckout, setPasoCheckout] = useState<'carrito' | 'datos'>('carrito');
   const [avisoStock, setAvisoStock] = useState<string | null>(null);
   const [agregandoSku, setAgregandoSku] = useState<string | null>(null);
+  const [confirmacionRepetir, setConfirmacionRepetir] =
+    useState<ConfirmacionRepetirTono | null>(null);
 
   const [cliente, setCliente] = useState<DatosCliente>({
     cedula: '',
@@ -181,24 +578,42 @@ export default function TiendaAimaraBeauty() {
       setCargando(true);
       setErrorCarga(null);
 
-      const [{ data: prods, error: errProds }, { data: cats }, { data: brds }, { data: cfg }] =
-        await Promise.all([
-          supabase
-            .from('catalogo_publico')
-            .select(
-              'id, sku_referencia, nombre, descripcion, categoria, marca, precio, precio_promocion, es_promocion, imagen_url, disponible'
-            )
-            .order('nombre', { ascending: true }),
-          supabase.from('categories').select('nombre').order('nombre', { ascending: true }),
-          supabase.from('brands').select('nombre').order('nombre', { ascending: true }),
-          supabase.from('configuracion_tienda').select('*').eq('id', 1).maybeSingle(),
-        ]);
+      const [
+        { data: prods, error: errProds },
+        { data: tonosData },
+        { data: cats },
+        { data: brds },
+        { data: cfg },
+      ] = await Promise.all([
+        supabase
+          .from('catalogo_publico')
+          .select(
+            'id, sku_referencia, nombre, descripcion, categoria, marca, precio, precio_promocion, es_promocion, imagen_url, disponible'
+          )
+          .order('nombre', { ascending: true }),
+        supabase
+          .from('tonos_publicos')
+          .select('id, product_id, nombre, color_hex, imagen_url, orden, disponible')
+          .order('orden', { ascending: true }),
+        supabase.from('categories').select('nombre').order('nombre', { ascending: true }),
+        supabase.from('brands').select('nombre').order('nombre', { ascending: true }),
+        supabase.from('configuracion_tienda').select('*').eq('id', 1).maybeSingle(),
+      ]);
 
       if (errProds) {
         setErrorCarga('No fue posible cargar el catálogo en este momento.');
       } else {
         setProductos((prods as ProductoPublico[]) ?? []);
       }
+
+      const mapaTonos: Record<string, TonoPublico[]> = {};
+      if (tonosData) {
+        for (const t of tonosData as TonoPublico[]) {
+          if (!mapaTonos[t.product_id]) mapaTonos[t.product_id] = [];
+          mapaTonos[t.product_id].push(t);
+        }
+      }
+      setTonosPorProducto(mapaTonos);
 
       if (cats && cats.length > 0) {
         setCategorias(['Todos', ...cats.map((c: { nombre: string }) => c.nombre)]);
@@ -251,19 +666,39 @@ export default function TiendaAimaraBeauty() {
     if (!avisoStock) return;
     const temporizador = setTimeout(() => {
       setAvisoStock(null);
-    }, 3000);
+    }, 3200);
     return () => clearTimeout(temporizador);
   }, [avisoStock]);
+
+  // Cerrar bolsa o modal de confirmación con la tecla Escape en PC
+  useEffect(() => {
+    if (!carritoAbierto && !confirmacionRepetir) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (confirmacionRepetir) {
+          setConfirmacionRepetir(null);
+        } else {
+          setCarritoAbierto(false);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [carritoAbierto, confirmacionRepetir]);
 
   const productosFiltrados = useMemo(() => {
     return productos.filter((p) => {
       const q = busqueda.trim().toLowerCase();
+      const tonosP = tonosPorProducto[p.id] ?? [];
+      const coincideTono = tonosP.some((t) => (t.nombre ?? '').toLowerCase().includes(q));
+
       const coincideBusqueda =
         !q ||
         p.nombre.toLowerCase().includes(q) ||
         (p.descripcion ?? '').toLowerCase().includes(q) ||
         p.sku_referencia.toLowerCase().includes(q) ||
-        (p.marca ?? '').toLowerCase().includes(q);
+        (p.marca ?? '').toLowerCase().includes(q) ||
+        coincideTono;
 
       if (!coincideBusqueda) return false;
 
@@ -276,6 +711,7 @@ export default function TiendaAimaraBeauty() {
     });
   }, [
     productos,
+    tonosPorProducto,
     categoriaActiva,
     marcaActiva,
     vistaCatalogo,
@@ -288,7 +724,7 @@ export default function TiendaAimaraBeauty() {
     : 0;
   const { subtotal, ahorro } = mounted ? resumen(items) : { subtotal: 0, ahorro: 0 };
 
-  async function manejarAgregar(p: ProductoPublico) {
+  async function ejecutarAgregar(p: ProductoPublico, tono: TonoPublico | null) {
     setAvisoStock(null);
     setAgregandoSku(p.sku_referencia);
     try {
@@ -298,11 +734,16 @@ export default function TiendaAimaraBeauty() {
         precio: Number(p.precio),
         precio_promocion: p.precio_promocion ? Number(p.precio_promocion) : null,
         es_promocion: p.es_promocion,
-        imagen_url: p.imagen_url,
+        imagen_url: tono?.imagen_url || p.imagen_url || null,
+        tono_id: tono?.id ?? null,
+        tono_nombre: tono?.nombre?.trim() || null,
+        tono_color: tono?.color_hex ?? null,
       });
 
       if (resultado === 'tope') {
         setAvisoStock(MENSAJE_TOPE);
+      } else if (resultado === 'agotado') {
+        setAvisoStock('Este tono o producto ya se agotó.');
       } else {
         setCarritoAbierto(true);
         setPasoCheckout('carrito');
@@ -312,11 +753,38 @@ export default function TiendaAimaraBeauty() {
     }
   }
 
-  async function manejarCambioCantidad(sku: string, nuevaCantidad: number) {
+  async function manejarAgregar(p: ProductoPublico, tono: TonoPublico | null) {
+    const tonosP = tonosPorProducto[p.id] ?? [];
+    if (tonosP.length > 0 && !tono) {
+      setAvisoStock('Selecciona un tono disponible antes de agregar.');
+      return;
+    }
+
+    // Si ya tiene el mismo tono en la bolsa, pedir confirmación antes de repetirlo
+    if (tono) {
+      const existente = items.find(
+        (i) => i.sku === p.sku_referencia && i.tono_id === tono.id
+      );
+      if (existente) {
+        setConfirmacionRepetir({
+          producto: p,
+          tono,
+          cantidadActual: existente.cantidad,
+        });
+        return;
+      }
+    }
+
+    await ejecutarAgregar(p, tono);
+  }
+
+  async function manejarCambioCantidad(clave: string, nuevaCantidad: number) {
     setAvisoStock(null);
-    const resultado = await cambiarCantidad(sku, nuevaCantidad);
+    const resultado = await cambiarCantidad(clave, nuevaCantidad);
     if (resultado === 'tope') {
       setAvisoStock(MENSAJE_TOPE);
+    } else if (resultado === 'agotado') {
+      setAvisoStock('Este tono o producto ya se agotó.');
     }
   }
 
@@ -372,6 +840,7 @@ export default function TiendaAimaraBeauty() {
           items: items.map((i) => ({
             sku: i.sku,
             cantidad: i.cantidad,
+            tono_id: i.tono_id ?? null,
           })),
         }),
       });
@@ -400,7 +869,7 @@ export default function TiendaAimaraBeauty() {
 
   return (
     <div className="min-h-screen bg-[#FAF7F4] text-[#96644B]">
-      {/* Cinta deslizante superior (solo cuando ya cargó y está activa) */}
+      {/* Cinta deslizante superior */}
       {configCargada && publicidad.cinta_activa && publicidad.cinta_texto && (
         <div className="overflow-hidden bg-[#96644B] py-2 font-sans text-xs tracking-wider text-white">
           <div
@@ -453,7 +922,7 @@ export default function TiendaAimaraBeauty() {
         </div>
       </header>
 
-      {/* Banner de propaganda (solo cuando ya cargó y está activo) */}
+      {/* Banner de propaganda */}
       {configCargada && publicidad.propaganda_activa && publicidad.propaganda_titulo && (
         <section className="border-b border-[#D5BEA5]/60 bg-gradient-to-r from-[#EAE0D5] via-[#F5EFE8] to-[#EAE0D5] px-4 py-2.5 text-center sm:py-3">
           <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-center gap-2">
@@ -474,10 +943,61 @@ export default function TiendaAimaraBeauty() {
         </section>
       )}
 
-      {/* Aviso flotante de disponibilidad máxima */}
+      {/* Aviso flotante */}
       {avisoStock && (
         <div className="fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-full bg-[#96644B] px-6 py-3 text-center font-sans text-sm text-white shadow-lg">
           {avisoStock}
+        </div>
+      )}
+
+      {/* Modal de confirmación al repetir el mismo tono */}
+      {confirmacionRepetir && (
+        <div
+          onClick={() => setConfirmacionRepetir(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-3xl border border-[#D5BEA5] bg-[#FAF7F4] p-6 text-center shadow-2xl"
+          >
+            <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full border-2 border-white shadow-md ring-2 ring-[#96644B]/40" style={{ backgroundColor: confirmacionRepetir.tono.color_hex }} />
+            <h3 className="font-serif text-xl text-[#96644B]">
+              ¿Volver a repetir este tono?
+            </h3>
+            <p className="mt-2 font-sans text-sm leading-relaxed text-[#96644B]/85">
+              Ya tienes{' '}
+              <strong>
+                {confirmacionRepetir.cantidadActual}{' '}
+                {confirmacionRepetir.cantidadActual === 1 ? 'unidad' : 'unidades'}
+              </strong>{' '}
+              de <strong>{confirmacionRepetir.producto.nombre}</strong>
+              {confirmacionRepetir.tono.nombre
+                ? ` en el tono "${confirmacionRepetir.tono.nombre}"`
+                : ' en este mismo tono'}{' '}
+              en tu bolsa. ¿Confirmas que deseas agregar otra unidad?
+            </p>
+
+            <div className="mt-5 flex gap-2.5">
+              <button
+                type="button"
+                onClick={() => setConfirmacionRepetir(null)}
+                className="flex-1 rounded-full border border-[#B89274] bg-white py-2.5 font-sans text-xs font-medium text-[#96644B] transition hover:bg-[#F5EFE8]"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const data = confirmacionRepetir;
+                  setConfirmacionRepetir(null);
+                  await ejecutarAgregar(data.producto, data.tono);
+                }}
+                className="flex-1 rounded-full bg-[#96644B] py-2.5 font-sans text-xs font-medium text-white transition hover:bg-[#B89274]"
+              >
+                Sí, repetir tono
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -528,7 +1048,6 @@ export default function TiendaAimaraBeauty() {
 
           {/* Catálogo */}
           <main id="catalogo" className="mx-auto max-w-6xl px-3.5 py-8 sm:px-6 sm:py-12">
-            {/* Navegación por categorías y panel opcional de Marcas */}
             <RevelarAlBajar className="mb-6 space-y-4 sm:mb-8">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                 <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
@@ -554,7 +1073,6 @@ export default function TiendaAimaraBeauty() {
                     );
                   })}
 
-                  {/* Botón / Pestaña de Marcas si el administrador la activó */}
                   {configCargada && publicidad.marcas_activas && (
                     <button
                       type="button"
@@ -577,12 +1095,11 @@ export default function TiendaAimaraBeauty() {
                   type="search"
                   value={busqueda}
                   onChange={(e) => setBusqueda(e.target.value)}
-                  placeholder="Buscar producto, marca o referencia..."
+                  placeholder="Buscar producto, tono, marca o ref..."
                   className="w-full rounded-full border border-[#D5BEA5] bg-white px-4 py-2 font-sans text-sm text-[#96644B] placeholder-[#96644B]/50 focus:border-[#96644B] focus:outline-none sm:w-72"
                 />
               </div>
 
-              {/* Panel dedicado de Marcas cuando el usuario selecciona "Marcas" */}
               {configCargada && publicidad.marcas_activas && vistaCatalogo === 'marcas' && (
                 <div className="rounded-3xl border border-[#D5BEA5] bg-[#F5EFE8] p-4 sm:p-5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -660,138 +1177,40 @@ export default function TiendaAimaraBeauty() {
                 No encontramos productos con ese filtro.
               </div>
             ) : (
-              /* Cuadrícula: 2 columnas en celular, 3 en computador */
               <div className="grid grid-cols-2 gap-3 sm:gap-6 lg:grid-cols-3">
-                {productosFiltrados.map((p, idx) => {
-                  const tienePromo = p.es_promocion && p.precio_promocion !== null;
-                  const precioFinal = tienePromo
-                    ? Number(p.precio_promocion)
-                    : Number(p.precio);
-                  const porcentajeDescuento =
-                    tienePromo && Number(p.precio) > 0
-                      ? Math.round(
-                          ((Number(p.precio) - Number(p.precio_promocion)) /
-                            Number(p.precio)) *
-                            100
-                        )
-                      : 0;
-
-                  const mostrarMarca =
-                    configCargada && publicidad.marcas_activas && Boolean(p.marca);
-
-                  return (
-                    <RevelarAlBajar
-                      key={p.id}
-                      delayMs={(idx % 3) * 60}
-                      className="flex"
-                    >
-                      <article
-                        className={`flex w-full flex-col overflow-hidden rounded-2xl border bg-white shadow-xs transition duration-300 hover:-translate-y-0.5 hover:shadow-md sm:rounded-3xl ${
-                          tienePromo
-                            ? 'border-[#96644B] ring-1 ring-[#96644B]/25'
-                            : 'border-[#D5BEA5]/60'
-                        }`}
-                      >
-                        <div className="relative aspect-square w-full bg-[#F5EFE8] sm:aspect-[4/3]">
-                          {p.imagen_url ? (
-                            <img
-                              src={p.imagen_url}
-                              alt={p.nombre}
-                              className="h-full w-full object-cover transition duration-500 hover:scale-[1.03]"
-                            />
-                          ) : (
-                            <div className="flex h-full w-full flex-col items-center justify-center p-3 text-center sm:p-4">
-                              <span className="font-serif text-base tracking-[0.18em] text-[#B89274] sm:text-xl sm:tracking-[0.2em]">
-                                AIMARA
-                              </span>
-                              <span className="mt-1 text-[10px] uppercase tracking-widest text-[#96644B]/60 sm:text-[11px]">
-                                {p.categoria}
-                              </span>
-                            </div>
-                          )}
-
-                          {tienePromo && (
-                            <span className="animate-promo-badge absolute left-2 top-2 z-10 rounded-full bg-[#96644B] px-2 py-0.5 font-sans text-[10px] font-bold tracking-wider text-white sm:left-3 sm:top-3 sm:px-3 sm:py-1 sm:text-xs">
-                              {porcentajeDescuento > 0
-                                ? `-${porcentajeDescuento}%`
-                                : 'PROMO'}
-                            </span>
-                          )}
-
-                          {!p.disponible && (
-                            <span className="absolute right-2 top-2 rounded-full bg-[#96644B]/90 px-2 py-0.5 font-sans text-[10px] text-white sm:right-3 sm:top-3 sm:px-3 sm:py-1 sm:text-xs">
-                              Agotado
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="flex flex-1 flex-col justify-between p-3.5 sm:p-6">
-                          <div>
-                            {/* Categoría (MK / BEU / SKI) y al lado la Marca si está activa y registrada */}
-                            <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-[#B28284] sm:text-xs">
-                              <span className="font-medium uppercase tracking-wider">
-                                {obtenerEtiquetaCategoria(p.categoria)}
-                              </span>
-
-                              {mostrarMarca && (
-                                <span className="rounded-full bg-[#F5EFE8] px-2 py-0.5 font-semibold text-[#96644B]">
-                                  {p.marca}
-                                </span>
-                              )}
-
-                              <span className="ml-auto opacity-75">{p.sku_referencia}</span>
-                            </div>
-
-                            <h2 className="mt-1.5 font-serif text-base leading-snug text-[#96644B] sm:mt-2 sm:text-xl">
-                              {p.nombre}
-                            </h2>
-                            {p.descripcion && (
-                              <p className="mt-1.5 line-clamp-2 font-sans text-xs text-[#96644B]/75 sm:mt-2 sm:text-sm">
-                                {p.descripcion}
-                              </p>
-                            )}
-                          </div>
-
-                          <div className="mt-3.5 sm:mt-6">
-                            <div className="flex flex-wrap items-baseline gap-1.5 sm:gap-2">
-                              <span className="font-sans text-sm font-semibold text-[#96644B] sm:text-lg">
-                                {cop(precioFinal)}
-                              </span>
-                              {tienePromo && (
-                                <span className="font-sans text-[11px] text-[#96644B]/50 line-through sm:text-xs">
-                                  {cop(Number(p.precio))}
-                                </span>
-                              )}
-                            </div>
-
-                            <button
-                              type="button"
-                              disabled={!p.disponible || agregandoSku === p.sku_referencia}
-                              onClick={() => manejarAgregar(p)}
-                              className="mt-2.5 w-full rounded-full bg-[#96644B] px-3 py-2 font-sans text-xs font-medium text-white transition hover:bg-[#B89274] disabled:cursor-not-allowed disabled:bg-[#D5BEA5] sm:mt-4 sm:px-5 sm:py-2.5 sm:text-sm"
-                            >
-                              {!p.disponible
-                                ? 'Agotado'
-                                : agregandoSku === p.sku_referencia
-                                ? 'Verificando...'
-                                : 'Agregar a bolsa'}
-                            </button>
-                          </div>
-                        </div>
-                      </article>
-                    </RevelarAlBajar>
-                  );
-                })}
+                {productosFiltrados.map((p, idx) => (
+                  <RevelarAlBajar
+                    key={p.id}
+                    delayMs={(idx % 3) * 60}
+                    className="flex"
+                  >
+                    <TarjetaProducto
+                      p={p}
+                      tonos={tonosPorProducto[p.id] ?? []}
+                      mostrarMarca={
+                        configCargada && publicidad.marcas_activas && Boolean(p.marca)
+                      }
+                      agregando={agregandoSku === p.sku_referencia}
+                      onAgregar={manejarAgregar}
+                    />
+                  </RevelarAlBajar>
+                ))}
               </div>
             )}
           </main>
         </>
       )}
 
-      {/* Panel lateral del carrito y checkout */}
+      {/* Panel lateral de la bolsa — clic afuera o Esc para cerrar */}
       {carritoAbierto && (
-        <div className="fixed inset-0 z-40 flex justify-end bg-black/40 backdrop-blur-xs">
-          <div className="flex h-full w-full max-w-md flex-col bg-[#FAF7F4] p-6 shadow-2xl">
+        <div
+          onClick={() => setCarritoAbierto(false)}
+          className="fixed inset-0 z-40 flex justify-end bg-black/40 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex h-full w-full max-w-md flex-col bg-[#FAF7F4] p-6 shadow-2xl"
+          >
             <div className="flex items-center justify-between border-b border-[#D5BEA5] pb-4">
               <h2 className="font-serif text-2xl text-[#96644B]">
                 {pasoCheckout === 'carrito' ? 'Tu Bolsa' : 'Datos de Envío'}
@@ -815,14 +1234,43 @@ export default function TiendaAimaraBeauty() {
                   ) : (
                     items.map((item) => (
                       <div
-                        key={item.sku}
-                        className="flex items-center justify-between gap-3 rounded-2xl border border-[#D5BEA5]/60 bg-white p-4"
+                        key={item.clave}
+                        className="flex items-center gap-3 rounded-2xl border border-[#D5BEA5]/60 bg-white p-3.5"
                       >
+                        {/* Miniatura nítida del producto / tono */}
+                        {item.imagen_url ? (
+                          <img
+                            src={item.imagen_url}
+                            alt={item.nombre}
+                            decoding="async"
+                            className="h-16 w-16 shrink-0 rounded-xl border border-[#D5BEA5]/50 bg-[#F5EFE8] object-cover object-center sm:h-[72px] sm:w-[72px]"
+                          />
+                        ) : (
+                          <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl border border-[#D5BEA5]/50 bg-[#F5EFE8] sm:h-[72px] sm:w-[72px]">
+                            <span className="font-serif text-[10px] tracking-widest text-[#B89274]">
+                              AIMARA
+                            </span>
+                          </div>
+                        )}
+
                         <div className="min-w-0 flex-1">
                           <p className="truncate font-serif text-base text-[#96644B]">
                             {item.nombre}
                           </p>
-                          <p className="font-sans text-xs text-[#B28284]">
+
+                          {(item.tono_id || item.tono_color) && (
+                            <div className="mt-0.5 flex items-center gap-1.5 font-sans text-[11px] text-[#96644B]/90">
+                              <span
+                                className="inline-block h-3 w-3 shrink-0 rounded-full border border-[#D5BEA5]"
+                                style={{ backgroundColor: item.tono_color || '#D8A39D' }}
+                              />
+                              <span className="truncate">
+                                Tono: {item.tono_nombre || 'Seleccionado'}
+                              </span>
+                            </div>
+                          )}
+
+                          <p className="font-sans text-[11px] text-[#B28284]">
                             {cop(precioVigente(item))} c/u · Ref. {item.sku}
                           </p>
 
@@ -830,7 +1278,7 @@ export default function TiendaAimaraBeauty() {
                             <button
                               type="button"
                               onClick={() =>
-                                manejarCambioCantidad(item.sku, item.cantidad - 1)
+                                manejarCambioCantidad(item.clave, item.cantidad - 1)
                               }
                               className="h-7 w-7 rounded-full border border-[#D5BEA5] text-sm hover:bg-[#F5EFE8]"
                             >
@@ -842,7 +1290,7 @@ export default function TiendaAimaraBeauty() {
                             <button
                               type="button"
                               onClick={() =>
-                                manejarCambioCantidad(item.sku, item.cantidad + 1)
+                                manejarCambioCantidad(item.clave, item.cantidad + 1)
                               }
                               className="h-7 w-7 rounded-full border border-[#D5BEA5] text-sm hover:bg-[#F5EFE8]"
                             >
@@ -850,7 +1298,7 @@ export default function TiendaAimaraBeauty() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => quitar(item.sku)}
+                              onClick={() => quitar(item.clave)}
                               className="ml-2 font-sans text-xs text-[#B28284] underline"
                             >
                               Quitar
