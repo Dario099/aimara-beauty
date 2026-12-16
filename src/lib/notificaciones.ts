@@ -1,5 +1,3 @@
-import { Resend } from 'resend';
-
 type DatosNotificacionPedido = {
   numeroOrden: string;
   cliente: {
@@ -39,7 +37,6 @@ export async function notificarAsesoraNuevoPedido({
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) return;
 
-  const resend = new Resend(apiKey);
   const destino =
     process.env.ASESORA_EMAIL || process.env.ADMIN_EMAIL || 'aimarabeautysm@gmail.com';
   const remitente = process.env.RESEND_FROM || 'AIMARA BEAUTY <onboarding@resend.dev>';
@@ -84,44 +81,56 @@ export async function notificarAsesoraNuevoPedido({
     )
     .join('');
 
-  await resend.emails.send({
-    from: remitente,
-    to: destino,
-    subject: `Nuevo pedido ${numeroOrden} · ${cliente.nombre_completo} (${cop(total)})`,
-    html: `
-      <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;background:#FAF7F4;color:#96644B;padding:24px;border-radius:16px;border:1px solid #D5BEA5;">
-        <h2 style="margin-top:0;">Nuevo pedido pendiente: ${escaparHtml(numeroOrden)}</h2>
-        <p style="font-size:14px;line-height:1.5;">
-          <strong>Cliente:</strong> ${escaparHtml(cliente.nombre_completo)}<br/>
-          <strong>Cédula:</strong> ${escaparHtml(cliente.cedula)}<br/>
-          <strong>Celular / WhatsApp:</strong> ${escaparHtml(cliente.telefono)}<br/>
-          <strong>Correo:</strong> ${escaparHtml(cliente.email)}<br/>
-          <strong>Dirección de entrega:</strong> ${escaparHtml(cliente.direccion)}, ${escaparHtml(cliente.ciudad)}, ${escaparHtml(cliente.departamento)}
-        </p>
+  const respuesta = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      from: remitente,
+      to: [destino],
+      subject: `Nuevo pedido ${numeroOrden} · ${cliente.nombre_completo} (${cop(total)})`,
+      html: `
+        <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;background:#FAF7F4;color:#96644B;padding:24px;border-radius:16px;border:1px solid #D5BEA5;">
+          <h2 style="margin-top:0;">Nuevo pedido pendiente: ${escaparHtml(numeroOrden)}</h2>
+          <p style="font-size:14px;line-height:1.5;">
+            <strong>Cliente:</strong> ${escaparHtml(cliente.nombre_completo)}<br/>
+            <strong>Cédula:</strong> ${escaparHtml(cliente.cedula)}<br/>
+            <strong>Celular / WhatsApp:</strong> ${escaparHtml(cliente.telefono)}<br/>
+            <strong>Correo:</strong> ${escaparHtml(cliente.email)}<br/>
+            <strong>Dirección de entrega:</strong> ${escaparHtml(cliente.direccion)}, ${escaparHtml(cliente.ciudad)}, ${escaparHtml(cliente.departamento)}
+          </p>
 
-        <table style="width:100%;border-collapse:collapse;background:#FFFFFF;border-radius:12px;overflow:hidden;font-size:13px;margin:16px 0;">
-          <thead>
-            <tr style="background:#EAE0D5;text-align:left;">
-              <th style="padding:8px;">Producto</th>
-              <th style="padding:8px;text-align:center;">Cant.</th>
-              <th style="padding:8px;text-align:right;">Subtotal</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${filasHtml}
-          </tbody>
-        </table>
+          <table style="width:100%;border-collapse:collapse;background:#FFFFFF;border-radius:12px;overflow:hidden;font-size:13px;margin:16px 0;">
+            <thead>
+              <tr style="background:#EAE0D5;text-align:left;">
+                <th style="padding:8px;">Producto</th>
+                <th style="padding:8px;text-align:center;">Cant.</th>
+                <th style="padding:8px;text-align:right;">Subtotal</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${filasHtml}
+            </tbody>
+          </table>
 
-        <p style="font-size:16px;font-weight:bold;text-align:right;">
-          Total del pedido: ${cop(total)}
-        </p>
+          <p style="font-size:16px;font-weight:bold;text-align:right;">
+            Total del pedido: ${cop(total)}
+          </p>
 
-        <div style="text-align:center;margin-top:24px;">
-          <a href="${urlWhatsapp}" style="display:inline-block;background:#25D366;color:#FFFFFF;text-decoration:none;font-weight:bold;padding:12px 24px;border-radius:999px;font-size:14px;">
-            Responder por WhatsApp con el pedido completo
-          </a>
+          <div style="text-align:center;margin-top:24px;">
+            <a href="${urlWhatsapp}" style="display:inline-block;background:#25D366;color:#FFFFFF;text-decoration:none;font-weight:bold;padding:12px 24px;border-radius:999px;font-size:14px;">
+              Responder por WhatsApp con el pedido completo
+            </a>
+          </div>
         </div>
-      </div>
-    `,
+      `,
+    }),
   });
+
+  if (!respuesta.ok) {
+    const detalleError = await respuesta.text().catch(() => '');
+    console.error('Error enviando correo con Resend:', respuesta.status, detalleError);
+  }
 }
