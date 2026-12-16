@@ -51,6 +51,20 @@ export async function DELETE(
     return NextResponse.json({ error: 'No se encontró el pedido.' }, { status: 404 });
   }
 
+  // 1) Eliminar la factura asociada (solo existe en pedidos confirmados)
+  const { error: errInvoices } = await adminClient
+    .from('invoices')
+    .delete()
+    .eq('order_id', pedido.id);
+
+  if (errInvoices) {
+    return NextResponse.json(
+      { error: `Error eliminando la factura del pedido: ${errInvoices.message}` },
+      { status: 500 }
+    );
+  }
+
+  // 2) Eliminar los artículos del pedido
   const { error: errItems } = await adminClient
     .from('order_items')
     .delete()
@@ -63,6 +77,7 @@ export async function DELETE(
     );
   }
 
+  // 3) Eliminar el pedido principal
   const { error: errOrder } = await adminClient
     .from('orders')
     .delete()
