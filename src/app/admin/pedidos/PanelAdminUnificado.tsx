@@ -36,6 +36,7 @@ type ProductoAdmin = {
   nombre: string;
   descripcion: string | null;
   categoria: string;
+  marca: string | null;
   precio: number;
   precio_promocion: number | null;
   es_promocion: boolean;
@@ -56,11 +57,13 @@ type ConfigTienda = {
   hero_titulo: string;
   hero_subtitulo: string;
   hero_boton_texto: string;
+  marcas_activas: boolean;
 };
 
 type FormEdicionProducto = {
   nombre: string;
   categoria: string;
+  marca: string;
   precio: string;
   stock: string;
   es_promocion: boolean;
@@ -128,14 +131,12 @@ function construirUrlWhatsappPedido(p: PedidoFila): string {
     '🛍️ *Resumen de tu bolsa:*',
     detalleBolsa,
     '',
-    p.subtotal !== undefined ? `• Subtotal: ${cop(Number(p.subtotal))}` : null,
-    p.envio !== undefined
-      ? `• Envío: ${Number(p.envio) === 0 ? 'GRATIS' : cop(Number(p.envio))}`
-      : null,
     `💰 *Total del pedido:* ${cop(Number(p.total))}`,
+    p.customers?.cedula ? `🪪 *Cédula:* ${p.customers.cedula}` : null,
     p.customers?.direccion
       ? `📍 *Entrega:* ${p.customers.direccion}, ${p.customers.ciudad}, ${p.customers.departamento}`
       : null,
+    p.customers?.email ? `📧 *Correo:* ${p.customers.email}` : null,
     '',
     'Por favor confírmanos por este medio si deseas continuar con tu pedido para enviarte los datos de pago y coordinar tu envío. 💖',
   ]
@@ -164,13 +165,19 @@ export function PanelAdminUnificado({
   const [nuevaCategoria, setNuevaCategoria] = useState('');
   const [eliminandoCategoria, setEliminandoCategoria] = useState<string | null>(null);
 
-  // Publicidad, cinta deslizante y portada principal (Hero)
+  // Gestión de marcas
+  const [marcas, setMarcas] = useState<string[]>([]);
+  const [nuevaMarca, setNuevaMarca] = useState('');
+  const [eliminandoMarca, setEliminandoMarca] = useState<string | null>(null);
+  const [guardandoModoMarcas, setGuardandoModoMarcas] = useState(false);
+
+  // Publicidad, cinta deslizante y portada principal
   const [config, setConfig] = useState<ConfigTienda>({
-    cinta_activa: true,
+    cinta_activa: false,
     cinta_texto:
       'WhatsApp: +57 300 000 0000  ·  Correo: aimarabeautysm@gmail.com  ·  Instagram: @aimarabeauty  ·  TikTok: @aimarabeauty',
     cinta_velocidad: 28,
-    propaganda_activa: true,
+    propaganda_activa: false,
     propaganda_etiqueta: 'OFERTA ESPECIAL',
     propaganda_titulo: 'Envío gratis por compras superiores a $250.000 COP',
     propaganda_subtitulo: 'Aprovecha nuestros descuentos en maquillaje y skincare',
@@ -179,6 +186,7 @@ export function PanelAdminUnificado({
     hero_subtitulo:
       'Explora nuestros esenciales de maquillaje y cuidado facial. Haz tu pedido en línea y coordina el pago directamente con nuestras asesoras.',
     hero_boton_texto: 'Explorar catálogo',
+    marcas_activas: false,
   });
   const [guardandoConfig, setGuardandoConfig] = useState(false);
 
@@ -186,6 +194,7 @@ export function PanelAdminUnificado({
   const [nombre, setNombre] = useState('');
   const [descripcion, setDescripcion] = useState('');
   const [categoria, setCategoria] = useState('Makeup');
+  const [marcaProducto, setMarcaProducto] = useState('');
   const [precio, setPrecio] = useState('');
   const [esPromocion, setEsPromocion] = useState(false);
   const [precioPromocion, setPrecioPromocion] = useState('');
@@ -199,6 +208,7 @@ export function PanelAdminUnificado({
   const [formEdit, setFormEdit] = useState<FormEdicionProducto>({
     nombre: '',
     categoria: 'Makeup',
+    marca: '',
     precio: '',
     stock: '0',
     es_promocion: false,
@@ -252,9 +262,10 @@ export function PanelAdminUnificado({
 
   async function cargarCatalogoAdmin() {
     setCargando(true);
-    const [{ data: prods }, { data: cats }, { data: cfg }] = await Promise.all([
+    const [{ data: prods }, { data: cats }, { data: brds }, { data: cfg }] = await Promise.all([
       sb.from('products').select('*').order('creado_en', { ascending: false }),
       sb.from('categories').select('nombre').order('nombre', { ascending: true }),
+      sb.from('brands').select('nombre').order('nombre', { ascending: true }),
       sb.from('configuracion_tienda').select('*').eq('id', 1).maybeSingle(),
     ]);
 
@@ -268,6 +279,13 @@ export function PanelAdminUnificado({
         !lista.includes(categoriaPromoSeleccionada)
       ) {
         setCategoriaPromoSeleccionada('Todas');
+      }
+    }
+    if (brds) {
+      const listaMarcas = brds.map((b: { nombre: string }) => b.nombre);
+      setMarcas(listaMarcas);
+      if (marcaProducto && !listaMarcas.includes(marcaProducto)) {
+        setMarcaProducto('');
       }
     }
     if (cfg) {
@@ -286,6 +304,7 @@ export function PanelAdminUnificado({
           cfg.hero_subtitulo ??
           'Explora nuestros esenciales de maquillaje y cuidado facial. Haz tu pedido en línea y coordina el pago directamente con nuestras asesoras.',
         hero_boton_texto: cfg.hero_boton_texto ?? 'Explorar catálogo',
+        marcas_activas: Boolean(cfg.marcas_activas),
       });
     }
     setCargando(false);
@@ -298,6 +317,77 @@ export function PanelAdminUnificado({
   function limpiarAvisos() {
     setError(null);
     setMensaje(null);
+  }
+
+  async function alternarModoMarcas() {
+    limpiarAvisos();
+    const nuevoEstado = !config.marcas_activas;
+    setGuardandoModoMarcas(true);
+
+    const { error: errCfg } = await sb.from('configuracion_tienda').upsert({
+      id: 1,
+      ...config,
+      marcas_activas: nuevoEstado,
+      actualizado_en: new Date().toISOString(),
+    });
+
+    setGuardandoModoMarcas(false);
+    if (errCfg) {
+      setError(`No se pudo actualizar el modo de marcas: ${errCfg.message}`);
+      return;
+    }
+
+    setConfig((prev) => ({ ...prev, marcas_activas: nuevoEstado }));
+    setMensaje(
+      nuevoEstado
+        ? 'Sección y etiquetas de Marcas ACTIVADAS en la tienda.'
+        : 'Sección y etiquetas de Marcas DESACTIVADAS en la tienda.'
+    );
+  }
+
+  async function crearMarca() {
+    const limpia = nuevaMarca.trim();
+    if (!limpia) return;
+    limpiarAvisos();
+
+    const { error: errBrd } = await sb.from('brands').insert({ nombre: limpia });
+    if (errBrd) {
+      setError(`No se pudo crear la marca: ${errBrd.message}`);
+      return;
+    }
+
+    setNuevaMarca('');
+    setMarcaProducto(limpia);
+    setMensaje(`Marca "${limpia}" agregada.`);
+    await cargarCatalogoAdmin();
+  }
+
+  async function eliminarMarca(nombreMarca: string) {
+    limpiarAvisos();
+    const asociados = productos.filter((p) => p.marca === nombreMarca).length;
+    if (asociados > 0) {
+      setError(
+        `No se puede eliminar la marca "${nombreMarca}" porque tiene ${asociados} ${
+          asociados === 1 ? 'producto asignado' : 'productos asignados'
+        }. Edítalos primero.`
+      );
+      return;
+    }
+
+    const confirmado = window.confirm(`¿Eliminar la marca "${nombreMarca}"?`);
+    if (!confirmado) return;
+
+    setEliminandoMarca(nombreMarca);
+    const { error: errDel } = await sb.from('brands').delete().eq('nombre', nombreMarca);
+    setEliminandoMarca(null);
+
+    if (errDel) {
+      setError(`No se pudo eliminar la marca: ${errDel.message}`);
+      return;
+    }
+
+    setMensaje(`Marca "${nombreMarca}" eliminada.`);
+    await cargarCatalogoAdmin();
   }
 
   async function borrarPedidoCompleto(numeroOrden: string) {
@@ -402,6 +492,7 @@ export function PanelAdminUnificado({
       nombre: nombre.trim(),
       descripcion: descripcion.trim() || null,
       categoria,
+      marca: marcaProducto.trim() || null,
       precio: precioNum,
       precio_promocion: promoNum,
       es_promocion: esPromocion,
@@ -437,6 +528,7 @@ export function PanelAdminUnificado({
     setFormEdit({
       nombre: p.nombre,
       categoria: p.categoria,
+      marca: p.marca ?? '',
       precio: String(p.precio),
       stock: String(p.stock),
       es_promocion: p.es_promocion,
@@ -476,6 +568,7 @@ export function PanelAdminUnificado({
       .update({
         nombre: nombreLimpio,
         categoria: formEdit.categoria,
+        marca: formEdit.marca.trim() || null,
         precio: precioNum,
         stock: stockNum,
         es_promocion: formEdit.es_promocion,
@@ -656,7 +749,7 @@ export function PanelAdminUnificado({
               : 'text-[#96644B] hover:bg-white/60'
           }`}
         >
-          Productos y Categorías ({productos.length})
+          Productos, Categorías y Marcas ({productos.length})
         </button>
 
         <button
@@ -845,16 +938,16 @@ export function PanelAdminUnificado({
         </section>
       )}
 
-      {/* ==================== PESTAÑA 2: PRODUCTOS Y CATEGORÍAS ==================== */}
+      {/* ==================== PESTAÑA 2: PRODUCTOS, CATEGORÍAS Y MARCAS ==================== */}
       {pestana === 'productos' && (
         <section className="space-y-8">
+          {/* Bloque 1: Categorías */}
           <div className="rounded-3xl bg-[#EAE0D5] p-6">
             <h2 className="font-serif text-2xl">1. Categorías del Catálogo</h2>
             <p className="mt-1 text-xs opacity-80">
               Crea nuevas categorías o pulsa ✕ para eliminar las que no tengan productos asignados.
             </p>
 
-            {/* Listado visual de categorías con botón eliminar */}
             <div className="mt-3 flex flex-wrap gap-2">
               {categorias.map((cat) => {
                 const conteo = productos.filter((p) => p.categoria === cat).length;
@@ -896,9 +989,84 @@ export function PanelAdminUnificado({
             </div>
           </div>
 
+          {/* Bloque 2: Marcas opcionales */}
+          <div className="rounded-3xl bg-[#EAE0D5] p-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-serif text-2xl">2. Marcas de Productos (Opcional)</h2>
+                <p className="mt-1 text-xs opacity-80">
+                  Activa esta opción si manejas varias marcas; si manejas una sola marca puedes
+                  mantenerla desactivada.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                disabled={guardandoModoMarcas}
+                onClick={alternarModoMarcas}
+                className={`rounded-full px-5 py-2 text-xs font-semibold transition ${
+                  config.marcas_activas
+                    ? 'bg-[#96644B] text-white hover:bg-[#B89274]'
+                    : 'border border-[#96644B] bg-white text-[#96644B] hover:bg-[#F5EFE8]'
+                }`}
+              >
+                {guardandoModoMarcas
+                  ? 'Actualizando...'
+                  : config.marcas_activas
+                  ? 'Marcas VISIBLES en tienda (Clic para ocultar)'
+                  : 'Marcas OCULTAS en tienda (Clic para activar)'}
+              </button>
+            </div>
+
+            <div className="mt-4 flex flex-wrap gap-2">
+              {marcas.length === 0 ? (
+                <span className="text-xs opacity-75">Aún no has agregado marcas.</span>
+              ) : (
+                marcas.map((m) => {
+                  const conteo = productos.filter((p) => p.marca === m).length;
+                  return (
+                    <span
+                      key={m}
+                      className="inline-flex items-center gap-2 rounded-full border border-[#B89274] bg-white px-3.5 py-1.5 text-xs font-medium text-[#96644B]"
+                    >
+                      <span>{m}</span>
+                      <span className="text-[11px] opacity-65">({conteo})</span>
+                      <button
+                        type="button"
+                        disabled={eliminandoMarca === m}
+                        onClick={() => eliminarMarca(m)}
+                        title={`Eliminar marca ${m}`}
+                        className="ml-0.5 rounded-full px-1.5 py-0.5 text-[11px] font-bold text-red-700 transition hover:bg-red-100 disabled:opacity-40"
+                      >
+                        {eliminandoMarca === m ? '...' : '✕'}
+                      </button>
+                    </span>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="mt-4 flex max-w-md gap-2">
+              <input
+                placeholder="Nueva marca (ej: Trendy, Atenea, Ruby Rose...)"
+                value={nuevaMarca}
+                onChange={(e) => setNuevaMarca(e.target.value)}
+                className={inputClass}
+              />
+              <button
+                type="button"
+                onClick={crearMarca}
+                className="rounded-xl bg-[#96644B] px-5 text-xs font-medium text-white hover:bg-[#B89274]"
+              >
+                Agregar
+              </button>
+            </div>
+          </div>
+
+          {/* Bloque 3: Agregar producto */}
           <div className="rounded-3xl bg-[#EAE0D5] p-6">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-serif text-2xl">2. Agregar Nuevo Producto</h2>
+              <h2 className="font-serif text-2xl">3. Agregar Nuevo Producto</h2>
               <span className="rounded-full bg-white px-3.5 py-1 text-xs font-semibold">
                 Referencia automática: {skuAutomatico}
               </span>
@@ -915,6 +1083,22 @@ export function PanelAdminUnificado({
                   {categorias.map((c) => (
                     <option key={c} value={c}>
                       {c}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium">Marca (opcional)</label>
+                <select
+                  value={marcaProducto}
+                  onChange={(e) => setMarcaProducto(e.target.value)}
+                  className={inputClass}
+                >
+                  <option value="">Sin marca asignada</option>
+                  {marcas.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
                     </option>
                   ))}
                 </select>
@@ -967,7 +1151,7 @@ export function PanelAdminUnificado({
                 />
               </div>
 
-              <div>
+              <div className="sm:col-span-2">
                 <label className="mb-1 block text-xs font-medium">URL de imagen (opcional)</label>
                 <input
                   type="url"
@@ -1023,9 +1207,10 @@ export function PanelAdminUnificado({
             </form>
           </div>
 
+          {/* Bloque 4: Inventario actual */}
           <div className="space-y-3">
             <h2 className="font-serif text-2xl">
-              3. Catálogo Actual — Editar o Borrar ({productos.length})
+              4. Catálogo Actual — Editar o Borrar ({productos.length})
             </h2>
             {cargando ? (
               <p className="text-sm">Cargando productos...</p>
@@ -1052,6 +1237,11 @@ export function PanelAdminUnificado({
                             {p.sku_referencia}
                           </span>
                           <span className="text-xs opacity-75">· {p.categoria}</span>
+                          {p.marca && (
+                            <span className="rounded-full bg-[#F5EFE8] px-2.5 py-0.5 text-xs font-semibold text-[#96644B]">
+                              Marca: {p.marca}
+                            </span>
+                          )}
                         </div>
                         <p className="mt-1 text-sm">
                           Precio: {cop(p.precio)}
@@ -1122,6 +1312,22 @@ export function PanelAdminUnificado({
                       </div>
 
                       <div>
+                        <label className="mb-1 block text-xs font-medium">Marca (opcional)</label>
+                        <select
+                          value={formEdit.marca}
+                          onChange={(e) => setFormEdit({ ...formEdit, marca: e.target.value })}
+                          className={inputClass}
+                        >
+                          <option value="">Sin marca asignada</option>
+                          {marcas.map((m) => (
+                            <option key={m} value={m}>
+                              {m}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
                         <label className="mb-1 block text-xs font-medium">Precio normal (COP)</label>
                         <input
                           type="number"
@@ -1139,6 +1345,18 @@ export function PanelAdminUnificado({
                           min={0}
                           value={formEdit.stock}
                           onChange={(e) => setFormEdit({ ...formEdit, stock: e.target.value })}
+                          className={inputClass}
+                        />
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-xs font-medium">URL de imagen</label>
+                        <input
+                          type="url"
+                          value={formEdit.imagen_url}
+                          onChange={(e) =>
+                            setFormEdit({ ...formEdit, imagen_url: e.target.value })
+                          }
                           className={inputClass}
                         />
                       </div>
@@ -1166,18 +1384,6 @@ export function PanelAdminUnificado({
                             className={`${inputClass} mt-2`}
                           />
                         )}
-                      </div>
-
-                      <div className="sm:col-span-2">
-                        <label className="mb-1 block text-xs font-medium">URL de imagen</label>
-                        <input
-                          type="url"
-                          value={formEdit.imagen_url}
-                          onChange={(e) =>
-                            setFormEdit({ ...formEdit, imagen_url: e.target.value })
-                          }
-                          className={inputClass}
-                        />
                       </div>
 
                       <div className="sm:col-span-2">
@@ -1221,7 +1427,6 @@ export function PanelAdminUnificado({
       {/* ==================== PESTAÑA 3: PROMOCIONES POR CATEGORÍA ==================== */}
       {pestana === 'promociones' && (
         <section className="space-y-6">
-          {/* Bloque 1: Resumen de promociones activas */}
           <div className="rounded-3xl bg-[#EAE0D5] p-6">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -1290,7 +1495,6 @@ export function PanelAdminUnificado({
             )}
           </div>
 
-          {/* Bloque 2: Selector de categoría y productos agrupados */}
           <div className="space-y-4">
             <div>
               <h2 className="font-serif text-2xl">2. Activar Promoción por Categoría</h2>
@@ -1450,7 +1654,6 @@ export function PanelAdminUnificado({
           </p>
 
           <form onSubmit={guardarPublicidad} className="mt-4 space-y-5">
-            {/* Bloque 1: Texto principal de la portada (Hero) */}
             <div className="space-y-3 rounded-2xl bg-[#F5EFE8] p-4">
               <span className="block text-sm font-semibold">
                 1. Texto Principal de Portada (Sección de bienvenida)
@@ -1505,7 +1708,6 @@ export function PanelAdminUnificado({
               </div>
             </div>
 
-            {/* Bloque 2: Cinta deslizante */}
             <div className="space-y-3 rounded-2xl bg-[#F5EFE8] p-4">
               <div className="flex items-center justify-between">
                 <span className="text-sm font-semibold">
@@ -1547,7 +1749,6 @@ export function PanelAdminUnificado({
               </div>
             </div>
 
-            {/* Bloque 3: Banner de propaganda */}
             <div className="space-y-3 rounded-2xl bg-[#F5EFE8] p-4">
               <div className="flex items-center justify-between">
                 <span className="text-sm font-semibold">

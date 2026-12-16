@@ -4,9 +4,6 @@ import { z } from 'zod';
 import { getAdminClient } from '@/lib/supabase';
 import { notificarAsesoraNuevoPedido } from '@/lib/notificaciones';
 
-const ENVIO_TARIFA = 15000;
-const ENVIO_GRATIS_DESDE = 250000;
-
 const checkoutSchema = z.object({
   nombre_completo: z.string().trim().min(5, 'El nombre debe tener al menos 5 caracteres').max(120),
   cedula: z.string().trim().regex(/^\d{6,10}$/, 'La cédula debe tener entre 6 y 10 dígitos'),
@@ -30,7 +27,6 @@ const sinDisponibilidad = () =>
 export async function POST(req: Request) {
   const bodyCrudo = await req.json().catch(() => null);
 
-  // Acepta tanto datos sueltos como agrupados dentro de "cliente"
   const payloadNormalizado =
     bodyCrudo &&
     typeof bodyCrudo === 'object' &&
@@ -58,7 +54,6 @@ export async function POST(req: Request) {
     cantidades.set(i.sku, (cantidades.get(i.sku) ?? 0) + i.cantidad);
   }
 
-  // 1) Consultar disponibilidad y precios reales
   const { data: productos, error: errProd } = await supa
     .from('products')
     .select('id, sku_referencia, nombre, precio, precio_promocion, es_promocion, stock, activo')
@@ -96,10 +91,10 @@ export async function POST(req: Request) {
     });
   }
 
-  const envio = subtotal >= ENVIO_GRATIS_DESDE ? 0 : ENVIO_TARIFA;
-  const total = subtotal + envio;
+  // Sin recargo automático de envío en la orden ni en la factura
+  const envio = 0;
+  const total = subtotal;
 
-  // 2) Crear o actualizar cliente
   const { data: cliente, error: errCli } = await supa
     .from('customers')
     .upsert(
@@ -124,7 +119,6 @@ export async function POST(req: Request) {
     );
   }
 
-  // 3) Registrar pedido en PENDIENTE_PAGO
   const numeroOrden = `AIM-${randomBytes(3).toString('hex').toUpperCase()}`;
   const { data: pedido, error: errPed } = await supa
     .from('orders')
@@ -158,7 +152,6 @@ export async function POST(req: Request) {
     );
   }
 
-  // 4) Aviso por correo protegido para que nunca bloquee el pedido
   try {
     await notificarAsesoraNuevoPedido({ numeroOrden, cliente: datos, items: lineas, total });
   } catch (errMail) {

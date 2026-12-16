@@ -19,6 +19,7 @@ type ProductoPublico = {
   nombre: string;
   descripcion: string | null;
   categoria: string;
+  marca: string | null;
   precio: number;
   precio_promocion: number | null;
   es_promocion: boolean;
@@ -38,6 +39,7 @@ type ConfigTienda = {
   hero_titulo: string;
   hero_subtitulo: string;
   hero_boton_texto: string;
+  marcas_activas: boolean;
 };
 
 type DatosCliente = {
@@ -56,6 +58,20 @@ const supabase = createClient(
 );
 
 const cop = (n: number) => `$${Math.round(n).toLocaleString('es-CO')} COP`;
+
+function obtenerEtiquetaCategoria(cat: string): string {
+  const limpia = cat
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toUpperCase();
+
+  if (limpia === 'MAKEUP') return `${cat} (MK)`;
+  if (limpia === 'BEAUTY') return `${cat} (BEU)`;
+  if (limpia === 'SKINCARE') return `${cat} (SKI)`;
+  const corto = limpia.replace(/[^A-Z0-9]/g, '').slice(0, 3);
+  return corto ? `${cat} (${corto})` : cat;
+}
 
 function RevelarAlBajar({
   children,
@@ -112,25 +128,30 @@ export default function TiendaAimaraBeauty() {
   const [mounted, setMounted] = useState(false);
   const [productos, setProductos] = useState<ProductoPublico[]>([]);
   const [categorias, setCategorias] = useState<string[]>(['Todos']);
+  const [marcas, setMarcas] = useState<string[]>([]);
+  const [vistaCatalogo, setVistaCatalogo] = useState<'categorias' | 'marcas'>('categorias');
   const [categoriaActiva, setCategoriaActiva] = useState('Todos');
+  const [marcaActiva, setMarcaActiva] = useState<string>('Todas');
   const [busqueda, setBusqueda] = useState('');
   const [cargando, setCargando] = useState(true);
+  const [configCargada, setConfigCargada] = useState(false);
   const [errorCarga, setErrorCarga] = useState<string | null>(null);
 
+  // Arrancan en false para evitar cualquier parpadeo antes de leer Supabase
   const [publicidad, setPublicidad] = useState<ConfigTienda>({
-    cinta_activa: true,
-    cinta_texto:
-      'WhatsApp: +57 300 000 0000  ·  Correo: aimarabeautysm@gmail.com  ·  Instagram: @aimarabeauty  ·  TikTok: @aimarabeauty  ·  Envíos a toda Colombia',
+    cinta_activa: false,
+    cinta_texto: '',
     cinta_velocidad: 28,
-    propaganda_activa: true,
-    propaganda_etiqueta: 'OFERTA ESPECIAL',
-    propaganda_titulo: 'Envío gratis por compras superiores a $250.000 COP',
-    propaganda_subtitulo: 'Aprovecha nuestros descuentos en maquillaje y skincare',
+    propaganda_activa: false,
+    propaganda_etiqueta: '',
+    propaganda_titulo: '',
+    propaganda_subtitulo: '',
     hero_etiqueta: 'Colección Oficial',
     hero_titulo: 'Realza tu belleza natural con fórmulas seleccionadas',
     hero_subtitulo:
       'Explora nuestros esenciales de maquillaje y cuidado facial. Haz tu pedido en línea y coordina el pago directamente con nuestras asesoras.',
     hero_boton_texto: 'Explorar catálogo',
+    marcas_activas: false,
   });
 
   const [carritoAbierto, setCarritoAbierto] = useState(false);
@@ -160,15 +181,16 @@ export default function TiendaAimaraBeauty() {
       setCargando(true);
       setErrorCarga(null);
 
-      const [{ data: prods, error: errProds }, { data: cats }, { data: cfg }] =
+      const [{ data: prods, error: errProds }, { data: cats }, { data: brds }, { data: cfg }] =
         await Promise.all([
           supabase
             .from('catalogo_publico')
             .select(
-              'id, sku_referencia, nombre, descripcion, categoria, precio, precio_promocion, es_promocion, imagen_url, disponible'
+              'id, sku_referencia, nombre, descripcion, categoria, marca, precio, precio_promocion, es_promocion, imagen_url, disponible'
             )
             .order('nombre', { ascending: true }),
           supabase.from('categories').select('nombre').order('nombre', { ascending: true }),
+          supabase.from('brands').select('nombre').order('nombre', { ascending: true }),
           supabase.from('configuracion_tienda').select('*').eq('id', 1).maybeSingle(),
         ]);
 
@@ -183,6 +205,19 @@ export default function TiendaAimaraBeauty() {
       } else if (prods && prods.length > 0) {
         const unicas = Array.from(new Set(prods.map((p: ProductoPublico) => p.categoria)));
         setCategorias(['Todos', ...unicas]);
+      }
+
+      if (brds && brds.length > 0) {
+        setMarcas(brds.map((b: { nombre: string }) => b.nombre));
+      } else if (prods && prods.length > 0) {
+        const marcasUnicas = Array.from(
+          new Set(
+            prods
+              .map((p: ProductoPublico) => p.marca)
+              .filter((m): m is string => Boolean(m && m.trim()))
+          )
+        );
+        setMarcas(marcasUnicas);
       }
 
       if (cfg) {
@@ -201,9 +236,11 @@ export default function TiendaAimaraBeauty() {
             cfg.hero_subtitulo ??
             'Explora nuestros esenciales de maquillaje y cuidado facial. Haz tu pedido en línea y coordina el pago directamente con nuestras asesoras.',
           hero_boton_texto: cfg.hero_boton_texto ?? 'Explorar catálogo',
+          marcas_activas: Boolean(cfg.marcas_activas),
         });
       }
 
+      setConfigCargada(true);
       setCargando(false);
     }
 
@@ -220,17 +257,31 @@ export default function TiendaAimaraBeauty() {
 
   const productosFiltrados = useMemo(() => {
     return productos.filter((p) => {
-      const coincideCat =
-        categoriaActiva === 'Todos' || p.categoria === categoriaActiva;
       const q = busqueda.trim().toLowerCase();
       const coincideBusqueda =
         !q ||
         p.nombre.toLowerCase().includes(q) ||
         (p.descripcion ?? '').toLowerCase().includes(q) ||
-        p.sku_referencia.toLowerCase().includes(q);
-      return coincideCat && coincideBusqueda;
+        p.sku_referencia.toLowerCase().includes(q) ||
+        (p.marca ?? '').toLowerCase().includes(q);
+
+      if (!coincideBusqueda) return false;
+
+      if (publicidad.marcas_activas && vistaCatalogo === 'marcas') {
+        if (!p.marca) return false;
+        return marcaActiva === 'Todas' || p.marca === marcaActiva;
+      }
+
+      return categoriaActiva === 'Todos' || p.categoria === categoriaActiva;
     });
-  }, [productos, categoriaActiva, busqueda]);
+  }, [
+    productos,
+    categoriaActiva,
+    marcaActiva,
+    vistaCatalogo,
+    publicidad.marcas_activas,
+    busqueda,
+  ]);
 
   const totalUnidades = mounted
     ? items.reduce((acc, item) => acc + item.cantidad, 0)
@@ -349,8 +400,8 @@ export default function TiendaAimaraBeauty() {
 
   return (
     <div className="min-h-screen bg-[#FAF7F4] text-[#96644B]">
-      {/* Cinta deslizante superior */}
-      {publicidad.cinta_activa && publicidad.cinta_texto && (
+      {/* Cinta deslizante superior (solo cuando ya cargó y está activa) */}
+      {configCargada && publicidad.cinta_activa && publicidad.cinta_texto && (
         <div className="overflow-hidden bg-[#96644B] py-2 font-sans text-xs tracking-wider text-white">
           <div
             className="animate-marquee-izquierda"
@@ -402,8 +453,8 @@ export default function TiendaAimaraBeauty() {
         </div>
       </header>
 
-      {/* Banner de propaganda */}
-      {publicidad.propaganda_activa && publicidad.propaganda_titulo && (
+      {/* Banner de propaganda (solo cuando ya cargó y está activo) */}
+      {configCargada && publicidad.propaganda_activa && publicidad.propaganda_titulo && (
         <section className="border-b border-[#D5BEA5]/60 bg-gradient-to-r from-[#EAE0D5] via-[#F5EFE8] to-[#EAE0D5] px-4 py-2.5 text-center sm:py-3">
           <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-center gap-2">
             {publicidad.propaganda_etiqueta && (
@@ -477,32 +528,123 @@ export default function TiendaAimaraBeauty() {
 
           {/* Catálogo */}
           <main id="catalogo" className="mx-auto max-w-6xl px-3.5 py-8 sm:px-6 sm:py-12">
-            {/* Filtros y buscador */}
-            <RevelarAlBajar className="mb-6 flex flex-col gap-3 sm:mb-8 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-              <div className="flex flex-wrap gap-1.5 sm:gap-2">
-                {categorias.map((cat) => (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => setCategoriaActiva(cat)}
-                    className={`rounded-full px-3.5 py-1.5 font-sans text-xs transition sm:px-5 sm:py-2 sm:text-sm ${
-                      categoriaActiva === cat
-                        ? 'bg-[#96644B] text-white'
-                        : 'border border-[#D5BEA5] bg-white text-[#96644B] hover:bg-[#F5EFE8]'
-                    }`}
-                  >
-                    {cat}
-                  </button>
-                ))}
+            {/* Navegación por categorías y panel opcional de Marcas */}
+            <RevelarAlBajar className="mb-6 space-y-4 sm:mb-8">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                  {categorias.map((cat) => {
+                    const seleccionado =
+                      vistaCatalogo === 'categorias' && categoriaActiva === cat;
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => {
+                          setVistaCatalogo('categorias');
+                          setCategoriaActiva(cat);
+                        }}
+                        className={`rounded-full px-3.5 py-1.5 font-sans text-xs transition sm:px-5 sm:py-2 sm:text-sm ${
+                          seleccionado
+                            ? 'bg-[#96644B] text-white'
+                            : 'border border-[#D5BEA5] bg-white text-[#96644B] hover:bg-[#F5EFE8]'
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    );
+                  })}
+
+                  {/* Botón / Pestaña de Marcas si el administrador la activó */}
+                  {configCargada && publicidad.marcas_activas && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVistaCatalogo('marcas');
+                        setMarcaActiva('Todas');
+                      }}
+                      className={`rounded-full px-4 py-1.5 font-sans text-xs font-semibold transition sm:px-5 sm:py-2 sm:text-sm ${
+                        vistaCatalogo === 'marcas'
+                          ? 'bg-[#96644B] text-white ring-2 ring-[#B89274]/40'
+                          : 'border-2 border-[#96644B] bg-[#F5EFE8] text-[#96644B] hover:bg-[#96644B] hover:text-white'
+                      }`}
+                    >
+                      Marcas
+                    </button>
+                  )}
+                </div>
+
+                <input
+                  type="search"
+                  value={busqueda}
+                  onChange={(e) => setBusqueda(e.target.value)}
+                  placeholder="Buscar producto, marca o referencia..."
+                  className="w-full rounded-full border border-[#D5BEA5] bg-white px-4 py-2 font-sans text-sm text-[#96644B] placeholder-[#96644B]/50 focus:border-[#96644B] focus:outline-none sm:w-72"
+                />
               </div>
 
-              <input
-                type="search"
-                value={busqueda}
-                onChange={(e) => setBusqueda(e.target.value)}
-                placeholder="Buscar producto o referencia..."
-                className="w-full rounded-full border border-[#D5BEA5] bg-white px-4 py-2 font-sans text-sm text-[#96644B] placeholder-[#96644B]/50 focus:border-[#96644B] focus:outline-none sm:w-72"
-              />
+              {/* Panel dedicado de Marcas cuando el usuario selecciona "Marcas" */}
+              {configCargada && publicidad.marcas_activas && vistaCatalogo === 'marcas' && (
+                <div className="rounded-3xl border border-[#D5BEA5] bg-[#F5EFE8] p-4 sm:p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="font-serif text-xl text-[#96644B]">
+                        Explorar por Marca
+                      </h2>
+                      <p className="font-sans text-xs text-[#96644B]/75">
+                        Selecciona una marca para ver exclusivamente sus productos disponibles
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVistaCatalogo('categorias');
+                        setCategoriaActiva('Todos');
+                      }}
+                      className="font-sans text-xs underline hover:opacity-80"
+                    >
+                      Volver a categorías
+                    </button>
+                  </div>
+
+                  {marcas.length === 0 ? (
+                    <p className="mt-3 font-sans text-xs opacity-75">
+                      Aún no hay marcas registradas en el catálogo.
+                    </p>
+                  ) : (
+                    <div className="mt-3.5 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setMarcaActiva('Todas')}
+                        className={`rounded-full px-4 py-1.5 font-sans text-xs font-medium transition ${
+                          marcaActiva === 'Todas'
+                            ? 'bg-[#96644B] text-white'
+                            : 'border border-[#B89274] bg-white text-[#96644B] hover:bg-[#EAE0D5]'
+                        }`}
+                      >
+                        Todas las marcas
+                      </button>
+
+                      {marcas.map((m) => {
+                        const conteoMarca = productos.filter((p) => p.marca === m).length;
+                        return (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => setMarcaActiva(m)}
+                            className={`rounded-full px-4 py-1.5 font-sans text-xs font-medium transition ${
+                              marcaActiva === m
+                                ? 'bg-[#96644B] text-white'
+                                : 'border border-[#B89274] bg-white text-[#96644B] hover:bg-[#EAE0D5]'
+                            }`}
+                          >
+                            {m} ({conteoMarca})
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
             </RevelarAlBajar>
 
             {cargando ? (
@@ -533,6 +675,9 @@ export default function TiendaAimaraBeauty() {
                             100
                         )
                       : 0;
+
+                  const mostrarMarca =
+                    configCargada && publicidad.marcas_activas && Boolean(p.marca);
 
                   return (
                     <RevelarAlBajar
@@ -582,10 +727,21 @@ export default function TiendaAimaraBeauty() {
 
                         <div className="flex flex-1 flex-col justify-between p-3.5 sm:p-6">
                           <div>
-                            <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-[#B28284] sm:text-xs">
-                              <span className="uppercase tracking-wider">{p.categoria}</span>
-                              <span>{p.sku_referencia}</span>
+                            {/* Categoría (MK / BEU / SKI) y al lado la Marca si está activa y registrada */}
+                            <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-[#B28284] sm:text-xs">
+                              <span className="font-medium uppercase tracking-wider">
+                                {obtenerEtiquetaCategoria(p.categoria)}
+                              </span>
+
+                              {mostrarMarca && (
+                                <span className="rounded-full bg-[#F5EFE8] px-2 py-0.5 font-semibold text-[#96644B]">
+                                  {p.marca}
+                                </span>
+                              )}
+
+                              <span className="ml-auto opacity-75">{p.sku_referencia}</span>
                             </div>
+
                             <h2 className="mt-1.5 font-serif text-base leading-snug text-[#96644B] sm:mt-2 sm:text-xl">
                               {p.nombre}
                             </h2>
@@ -719,11 +875,11 @@ export default function TiendaAimaraBeauty() {
                       </div>
                     )}
                     <div className="flex justify-between text-base font-semibold text-[#96644B]">
-                      <span>Subtotal</span>
+                      <span>Total</span>
                       <span>{cop(subtotal)}</span>
                     </div>
                     <p className="mt-1 text-xs text-[#96644B]/70">
-                      El costo de envío se calcula al confirmar tus datos.
+                      El envío se coordina directamente por WhatsApp al confirmar tu pedido.
                     </p>
                     <button
                       type="button"
