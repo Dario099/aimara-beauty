@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createClient } from '@supabase/supabase-js';
 import {
   useCarrito,
@@ -34,6 +34,10 @@ type ConfigTienda = {
   propaganda_etiqueta: string;
   propaganda_titulo: string;
   propaganda_subtitulo: string;
+  hero_etiqueta: string;
+  hero_titulo: string;
+  hero_subtitulo: string;
+  hero_boton_texto: string;
 };
 
 type DatosCliente = {
@@ -53,6 +57,57 @@ const supabase = createClient(
 
 const cop = (n: number) => `$${Math.round(n).toLocaleString('es-CO')} COP`;
 
+function RevelarAlBajar({
+  children,
+  delayMs = 0,
+  className = '',
+}: {
+  children: ReactNode;
+  delayMs?: number;
+  className?: string;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+
+    if (
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      setVisible(true);
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { threshold: 0.08, rootMargin: '0px 0px -24px 0px' }
+    );
+
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <div
+      ref={ref}
+      style={{ transitionDelay: `${delayMs}ms` }}
+      className={`transition-all duration-500 ease-out will-change-transform ${
+        visible ? 'translate-y-0 opacity-100' : 'translate-y-4 opacity-0'
+      } ${className}`}
+    >
+      {children}
+    </div>
+  );
+}
+
 export default function TiendaAimaraBeauty() {
   const [mounted, setMounted] = useState(false);
   const [productos, setProductos] = useState<ProductoPublico[]>([]);
@@ -69,8 +124,13 @@ export default function TiendaAimaraBeauty() {
     cinta_velocidad: 28,
     propaganda_activa: true,
     propaganda_etiqueta: 'OFERTA ESPECIAL',
-    propaganda_titulo: 'Envío gratis por compras superiores a $150.000 COP',
+    propaganda_titulo: 'Envío gratis por compras superiores a $250.000 COP',
     propaganda_subtitulo: 'Aprovecha nuestros descuentos en maquillaje y skincare',
+    hero_etiqueta: 'Colección Oficial',
+    hero_titulo: 'Realza tu belleza natural con fórmulas seleccionadas',
+    hero_subtitulo:
+      'Explora nuestros esenciales de maquillaje y cuidado facial. Haz tu pedido en línea y coordina el pago directamente con nuestras asesoras.',
+    hero_boton_texto: 'Explorar catálogo',
   });
 
   const [carritoAbierto, setCarritoAbierto] = useState(false);
@@ -134,6 +194,13 @@ export default function TiendaAimaraBeauty() {
           propaganda_etiqueta: cfg.propaganda_etiqueta ?? '',
           propaganda_titulo: cfg.propaganda_titulo ?? '',
           propaganda_subtitulo: cfg.propaganda_subtitulo ?? '',
+          hero_etiqueta: cfg.hero_etiqueta ?? 'Colección Oficial',
+          hero_titulo:
+            cfg.hero_titulo ?? 'Realza tu belleza natural con fórmulas seleccionadas',
+          hero_subtitulo:
+            cfg.hero_subtitulo ??
+            'Explora nuestros esenciales de maquillaje y cuidado facial. Haz tu pedido en línea y coordina el pago directamente con nuestras asesoras.',
+          hero_boton_texto: cfg.hero_boton_texto ?? 'Explorar catálogo',
         });
       }
 
@@ -282,7 +349,7 @@ export default function TiendaAimaraBeauty() {
 
   return (
     <div className="min-h-screen bg-[#FAF7F4] text-[#96644B]">
-      {/* 1. Cinta deslizante hacia la izquierda (contactos, correo y redes) */}
+      {/* Cinta deslizante superior */}
       {publicidad.cinta_activa && publicidad.cinta_texto && (
         <div className="overflow-hidden bg-[#96644B] py-2 font-sans text-xs tracking-wider text-white">
           <div
@@ -305,18 +372,18 @@ export default function TiendaAimaraBeauty() {
 
       {/* Barra superior */}
       <header className="sticky top-0 z-30 border-b border-[#D5BEA5]/60 bg-[#F5EFE8]/95 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4 sm:px-6">
-          <div className="flex items-center gap-3">
+        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3.5 sm:px-6 sm:py-4">
+          <div className="flex items-center gap-2.5 sm:gap-3">
             <img
               src="/logo-aimara.jpg"
               alt="AIMARA BEAUTY"
-              className="h-12 w-12 rounded-full object-cover"
+              className="h-10 w-10 rounded-full object-cover sm:h-12 sm:w-12"
             />
             <div>
-              <span className="font-serif text-xl tracking-[0.2em] text-[#96644B] sm:text-2xl">
+              <span className="font-serif text-lg tracking-[0.18em] text-[#96644B] sm:text-2xl sm:tracking-[0.2em]">
                 AIMARA BEAUTY
               </span>
-              <p className="text-[11px] uppercase tracking-[0.25em] text-[#B28284]">
+              <p className="text-[10px] uppercase tracking-[0.22em] text-[#B28284] sm:text-[11px] sm:tracking-[0.25em]">
                 Makeup &amp; Skincare
               </p>
             </div>
@@ -328,23 +395,23 @@ export default function TiendaAimaraBeauty() {
               setCarritoAbierto(true);
               setPasoCheckout('carrito');
             }}
-            className="relative rounded-full border border-[#B89274] bg-white px-5 py-2.5 font-sans text-sm font-medium text-[#96644B] transition hover:bg-[#96644B] hover:text-white"
+            className="relative rounded-full border border-[#B89274] bg-white px-4 py-2 font-sans text-xs font-medium text-[#96644B] transition hover:bg-[#96644B] hover:text-white sm:px-5 sm:py-2.5 sm:text-sm"
           >
             Mi Bolsa ({totalUnidades})
           </button>
         </div>
       </header>
 
-      {/* 2. Propaganda adicional modificable desde el panel admin */}
+      {/* Banner de propaganda */}
       {publicidad.propaganda_activa && publicidad.propaganda_titulo && (
-        <section className="border-b border-[#D5BEA5]/60 bg-gradient-to-r from-[#EAE0D5] via-[#F5EFE8] to-[#EAE0D5] px-4 py-3 text-center">
-          <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-center gap-2.5">
+        <section className="border-b border-[#D5BEA5]/60 bg-gradient-to-r from-[#EAE0D5] via-[#F5EFE8] to-[#EAE0D5] px-4 py-2.5 text-center sm:py-3">
+          <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-center gap-2">
             {publicidad.propaganda_etiqueta && (
-              <span className="animate-promo-badge rounded-full bg-[#96644B] px-3 py-0.5 font-sans text-[11px] font-bold uppercase tracking-widest text-white">
+              <span className="animate-promo-badge rounded-full bg-[#96644B] px-2.5 py-0.5 font-sans text-[10px] font-bold uppercase tracking-widest text-white sm:px-3 sm:text-[11px]">
                 {publicidad.propaganda_etiqueta}
               </span>
             )}
-            <p className="font-serif text-base font-medium text-[#96644B] sm:text-lg">
+            <p className="font-serif text-sm font-medium text-[#96644B] sm:text-lg">
               {publicidad.propaganda_titulo}
             </p>
             {publicidad.propaganda_subtitulo && (
@@ -379,39 +446,46 @@ export default function TiendaAimaraBeauty() {
         </main>
       ) : (
         <>
-          {/* Portada Hero */}
-          <section className="border-b border-[#D5BEA5]/50 bg-[#F5EFE8] px-4 py-14 text-center sm:px-6">
-            <div className="mx-auto max-w-2xl">
-              <p className="text-xs uppercase tracking-[0.35em] text-[#B28284]">
-                Colección Oficial
-              </p>
-              <h1 className="mt-3 font-serif text-4xl leading-tight text-[#96644B] sm:text-5xl">
-                Realza tu belleza natural con fórmulas seleccionadas
-              </h1>
-              <p className="mt-4 font-sans text-sm leading-relaxed text-[#96644B]/80 sm:text-base">
-                Explora nuestros esenciales de maquillaje y cuidado facial. Haz tu pedido
-                en línea y coordina el pago directamente con nuestras asesoras.
-              </p>
-              <a
-                href="#catalogo"
-                className="mt-7 inline-block rounded-full bg-[#96644B] px-8 py-3 font-sans text-sm font-medium text-white transition hover:bg-[#B89274]"
-              >
-                Explorar catálogo
-              </a>
-            </div>
+          {/* Portada Hero editable desde admin */}
+          <section className="border-b border-[#D5BEA5]/50 bg-[#F5EFE8] px-4 py-10 text-center sm:px-6 sm:py-14">
+            <RevelarAlBajar className="mx-auto max-w-2xl">
+              {publicidad.hero_etiqueta && (
+                <p className="text-xs uppercase tracking-[0.35em] text-[#B28284]">
+                  {publicidad.hero_etiqueta}
+                </p>
+              )}
+              {publicidad.hero_titulo && (
+                <h1 className="mt-3 font-serif text-3xl leading-tight text-[#96644B] sm:text-5xl">
+                  {publicidad.hero_titulo}
+                </h1>
+              )}
+              {publicidad.hero_subtitulo && (
+                <p className="mt-3.5 font-sans text-sm leading-relaxed text-[#96644B]/80 sm:mt-4 sm:text-base">
+                  {publicidad.hero_subtitulo}
+                </p>
+              )}
+              {publicidad.hero_boton_texto && (
+                <a
+                  href="#catalogo"
+                  className="mt-6 inline-block rounded-full bg-[#96644B] px-7 py-2.5 font-sans text-sm font-medium text-white transition hover:bg-[#B89274] sm:mt-7 sm:px-8 sm:py-3"
+                >
+                  {publicidad.hero_boton_texto}
+                </a>
+              )}
+            </RevelarAlBajar>
           </section>
 
           {/* Catálogo */}
-          <main id="catalogo" className="mx-auto max-w-6xl px-4 py-12 sm:px-6">
+          <main id="catalogo" className="mx-auto max-w-6xl px-3.5 py-8 sm:px-6 sm:py-12">
             {/* Filtros y buscador */}
-            <div className="mb-8 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex flex-wrap gap-2">
+            <RevelarAlBajar className="mb-6 flex flex-col gap-3 sm:mb-8 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+              <div className="flex flex-wrap gap-1.5 sm:gap-2">
                 {categorias.map((cat) => (
                   <button
                     key={cat}
                     type="button"
                     onClick={() => setCategoriaActiva(cat)}
-                    className={`rounded-full px-5 py-2 font-sans text-sm transition ${
+                    className={`rounded-full px-3.5 py-1.5 font-sans text-xs transition sm:px-5 sm:py-2 sm:text-sm ${
                       categoriaActiva === cat
                         ? 'bg-[#96644B] text-white'
                         : 'border border-[#D5BEA5] bg-white text-[#96644B] hover:bg-[#F5EFE8]'
@@ -429,7 +503,7 @@ export default function TiendaAimaraBeauty() {
                 placeholder="Buscar producto o referencia..."
                 className="w-full rounded-full border border-[#D5BEA5] bg-white px-4 py-2 font-sans text-sm text-[#96644B] placeholder-[#96644B]/50 focus:border-[#96644B] focus:outline-none sm:w-72"
               />
-            </div>
+            </RevelarAlBajar>
 
             {cargando ? (
               <div className="py-16 text-center font-sans text-sm text-[#96644B]/70">
@@ -444,8 +518,9 @@ export default function TiendaAimaraBeauty() {
                 No encontramos productos con ese filtro.
               </div>
             ) : (
-              <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
-                {productosFiltrados.map((p) => {
+              /* Cuadrícula: 2 columnas en celular, 3 en computador */
+              <div className="grid grid-cols-2 gap-3 sm:gap-6 lg:grid-cols-3">
+                {productosFiltrados.map((p, idx) => {
                   const tienePromo = p.es_promocion && p.precio_promocion !== null;
                   const precioFinal = tienePromo
                     ? Number(p.precio_promocion)
@@ -460,89 +535,95 @@ export default function TiendaAimaraBeauty() {
                       : 0;
 
                   return (
-                    <article
+                    <RevelarAlBajar
                       key={p.id}
-                      className={`flex flex-col overflow-hidden rounded-3xl border bg-white shadow-sm transition hover:shadow-md ${
-                        tienePromo
-                          ? 'border-[#96644B] ring-1 ring-[#96644B]/25'
-                          : 'border-[#D5BEA5]/60'
-                      }`}
+                      delayMs={(idx % 3) * 60}
+                      className="flex"
                     >
-                      <div className="relative aspect-[4/3] w-full bg-[#F5EFE8]">
-                        {p.imagen_url ? (
-                          <img
-                            src={p.imagen_url}
-                            alt={p.nombre}
-                            className="h-full w-full object-cover"
-                          />
-                        ) : (
-                          <div className="flex h-full w-full flex-col items-center justify-center p-4 text-center">
-                            <span className="font-serif text-xl tracking-[0.2em] text-[#B89274]">
-                              AIMARA
+                      <article
+                        className={`flex w-full flex-col overflow-hidden rounded-2xl border bg-white shadow-xs transition duration-300 hover:-translate-y-0.5 hover:shadow-md sm:rounded-3xl ${
+                          tienePromo
+                            ? 'border-[#96644B] ring-1 ring-[#96644B]/25'
+                            : 'border-[#D5BEA5]/60'
+                        }`}
+                      >
+                        <div className="relative aspect-square w-full bg-[#F5EFE8] sm:aspect-[4/3]">
+                          {p.imagen_url ? (
+                            <img
+                              src={p.imagen_url}
+                              alt={p.nombre}
+                              className="h-full w-full object-cover transition duration-500 hover:scale-[1.03]"
+                            />
+                          ) : (
+                            <div className="flex h-full w-full flex-col items-center justify-center p-3 text-center sm:p-4">
+                              <span className="font-serif text-base tracking-[0.18em] text-[#B89274] sm:text-xl sm:tracking-[0.2em]">
+                                AIMARA
+                              </span>
+                              <span className="mt-1 text-[10px] uppercase tracking-widest text-[#96644B]/60 sm:text-[11px]">
+                                {p.categoria}
+                              </span>
+                            </div>
+                          )}
+
+                          {tienePromo && (
+                            <span className="animate-promo-badge absolute left-2 top-2 z-10 rounded-full bg-[#96644B] px-2 py-0.5 font-sans text-[10px] font-bold tracking-wider text-white sm:left-3 sm:top-3 sm:px-3 sm:py-1 sm:text-xs">
+                              {porcentajeDescuento > 0
+                                ? `-${porcentajeDescuento}%`
+                                : 'PROMO'}
                             </span>
-                            <span className="mt-1 text-[11px] uppercase tracking-widest text-[#96644B]/60">
-                              {p.categoria}
+                          )}
+
+                          {!p.disponible && (
+                            <span className="absolute right-2 top-2 rounded-full bg-[#96644B]/90 px-2 py-0.5 font-sans text-[10px] text-white sm:right-3 sm:top-3 sm:px-3 sm:py-1 sm:text-xs">
+                              Agotado
                             </span>
-                          </div>
-                        )}
-
-                        {/* 3. Etiqueta animada para productos en promoción */}
-                        {tienePromo && (
-                          <span className="animate-promo-badge absolute left-3 top-3 z-10 rounded-full bg-[#96644B] px-3 py-1 font-sans text-xs font-bold tracking-wider text-white">
-                            {porcentajeDescuento > 0
-                              ? `-${porcentajeDescuento}% PROMO`
-                              : 'PROMOCIÓN'}
-                          </span>
-                        )}
-
-                        {!p.disponible && (
-                          <span className="absolute right-3 top-3 rounded-full bg-[#96644B]/90 px-3 py-1 font-sans text-xs text-white">
-                            Agotado
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex flex-1 flex-col justify-between p-6">
-                        <div>
-                          <div className="flex items-center justify-between text-xs text-[#B28284]">
-                            <span className="uppercase tracking-wider">{p.categoria}</span>
-                            <span>Ref. {p.sku_referencia}</span>
-                          </div>
-                          <h2 className="mt-2 font-serif text-xl text-[#96644B]">{p.nombre}</h2>
-                          {p.descripcion && (
-                            <p className="mt-2 line-clamp-2 font-sans text-sm text-[#96644B]/75">
-                              {p.descripcion}
-                            </p>
                           )}
                         </div>
 
-                        <div className="mt-6">
-                          <div className="flex items-baseline gap-2">
-                            <span className="font-sans text-lg font-semibold text-[#96644B]">
-                              {cop(precioFinal)}
-                            </span>
-                            {tienePromo && (
-                              <span className="font-sans text-xs text-[#96644B]/50 line-through">
-                                {cop(Number(p.precio))}
-                              </span>
+                        <div className="flex flex-1 flex-col justify-between p-3.5 sm:p-6">
+                          <div>
+                            <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-[#B28284] sm:text-xs">
+                              <span className="uppercase tracking-wider">{p.categoria}</span>
+                              <span>{p.sku_referencia}</span>
+                            </div>
+                            <h2 className="mt-1.5 font-serif text-base leading-snug text-[#96644B] sm:mt-2 sm:text-xl">
+                              {p.nombre}
+                            </h2>
+                            {p.descripcion && (
+                              <p className="mt-1.5 line-clamp-2 font-sans text-xs text-[#96644B]/75 sm:mt-2 sm:text-sm">
+                                {p.descripcion}
+                              </p>
                             )}
                           </div>
 
-                          <button
-                            type="button"
-                            disabled={!p.disponible || agregandoSku === p.sku_referencia}
-                            onClick={() => manejarAgregar(p)}
-                            className="mt-4 w-full rounded-full bg-[#96644B] px-5 py-2.5 font-sans text-sm font-medium text-white transition hover:bg-[#B89274] disabled:cursor-not-allowed disabled:bg-[#D5BEA5]"
-                          >
-                            {!p.disponible
-                              ? 'Sin disponibilidad'
-                              : agregandoSku === p.sku_referencia
-                              ? 'Verificando...'
-                              : 'Agregar a mi bolsa'}
-                          </button>
+                          <div className="mt-3.5 sm:mt-6">
+                            <div className="flex flex-wrap items-baseline gap-1.5 sm:gap-2">
+                              <span className="font-sans text-sm font-semibold text-[#96644B] sm:text-lg">
+                                {cop(precioFinal)}
+                              </span>
+                              {tienePromo && (
+                                <span className="font-sans text-[11px] text-[#96644B]/50 line-through sm:text-xs">
+                                  {cop(Number(p.precio))}
+                                </span>
+                              )}
+                            </div>
+
+                            <button
+                              type="button"
+                              disabled={!p.disponible || agregandoSku === p.sku_referencia}
+                              onClick={() => manejarAgregar(p)}
+                              className="mt-2.5 w-full rounded-full bg-[#96644B] px-3 py-2 font-sans text-xs font-medium text-white transition hover:bg-[#B89274] disabled:cursor-not-allowed disabled:bg-[#D5BEA5] sm:mt-4 sm:px-5 sm:py-2.5 sm:text-sm"
+                            >
+                              {!p.disponible
+                                ? 'Agotado'
+                                : agregandoSku === p.sku_referencia
+                                ? 'Verificando...'
+                                : 'Agregar a bolsa'}
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    </article>
+                      </article>
+                    </RevelarAlBajar>
                   );
                 })}
               </div>

@@ -52,6 +52,10 @@ type ConfigTienda = {
   propaganda_etiqueta: string;
   propaganda_titulo: string;
   propaganda_subtitulo: string;
+  hero_etiqueta: string;
+  hero_titulo: string;
+  hero_subtitulo: string;
+  hero_boton_texto: string;
 };
 
 type FormEdicionProducto = {
@@ -158,8 +162,9 @@ export function PanelAdminUnificado({
   const [productos, setProductos] = useState<ProductoAdmin[]>([]);
   const [categorias, setCategorias] = useState<string[]>(['Makeup', 'Beauty']);
   const [nuevaCategoria, setNuevaCategoria] = useState('');
+  const [eliminandoCategoria, setEliminandoCategoria] = useState<string | null>(null);
 
-  // Publicidad y cinta deslizante
+  // Publicidad, cinta deslizante y portada principal (Hero)
   const [config, setConfig] = useState<ConfigTienda>({
     cinta_activa: true,
     cinta_texto:
@@ -169,6 +174,11 @@ export function PanelAdminUnificado({
     propaganda_etiqueta: 'OFERTA ESPECIAL',
     propaganda_titulo: 'Envío gratis por compras superiores a $250.000 COP',
     propaganda_subtitulo: 'Aprovecha nuestros descuentos en maquillaje y skincare',
+    hero_etiqueta: 'Colección Oficial',
+    hero_titulo: 'Realza tu belleza natural con fórmulas seleccionadas',
+    hero_subtitulo:
+      'Explora nuestros esenciales de maquillaje y cuidado facial. Haz tu pedido en línea y coordina el pago directamente con nuestras asesoras.',
+    hero_boton_texto: 'Explorar catálogo',
   });
   const [guardandoConfig, setGuardandoConfig] = useState(false);
 
@@ -197,7 +207,8 @@ export function PanelAdminUnificado({
     descripcion: '',
   });
 
-  // Edición rápida de promoción
+  // Promociones organizadas por categoría
+  const [categoriaPromoSeleccionada, setCategoriaPromoSeleccionada] = useState<string>('Todas');
   const [promoProdId, setPromoProdId] = useState<string | null>(null);
   const [promoActiva, setPromoActiva] = useState(false);
   const [promoValor, setPromoValor] = useState('');
@@ -228,6 +239,17 @@ export function PanelAdminUnificado({
     [productos]
   );
 
+  const categoriasParaPromociones = useMemo(() => {
+    if (categoriaPromoSeleccionada !== 'Todas') {
+      return [categoriaPromoSeleccionada];
+    }
+    const setCats = new Set<string>([
+      ...categorias,
+      ...productos.map((p) => p.categoria),
+    ]);
+    return Array.from(setCats);
+  }, [categoriaPromoSeleccionada, categorias, productos]);
+
   async function cargarCatalogoAdmin() {
     setCargando(true);
     const [{ data: prods }, { data: cats }, { data: cfg }] = await Promise.all([
@@ -241,6 +263,12 @@ export function PanelAdminUnificado({
       const lista = cats.map((c: { nombre: string }) => c.nombre);
       setCategorias(lista);
       if (!lista.includes(categoria)) setCategoria(lista[0]);
+      if (
+        categoriaPromoSeleccionada !== 'Todas' &&
+        !lista.includes(categoriaPromoSeleccionada)
+      ) {
+        setCategoriaPromoSeleccionada('Todas');
+      }
     }
     if (cfg) {
       setConfig({
@@ -251,6 +279,13 @@ export function PanelAdminUnificado({
         propaganda_etiqueta: cfg.propaganda_etiqueta ?? '',
         propaganda_titulo: cfg.propaganda_titulo ?? '',
         propaganda_subtitulo: cfg.propaganda_subtitulo ?? '',
+        hero_etiqueta: cfg.hero_etiqueta ?? 'Colección Oficial',
+        hero_titulo:
+          cfg.hero_titulo ?? 'Realza tu belleza natural con fórmulas seleccionadas',
+        hero_subtitulo:
+          cfg.hero_subtitulo ??
+          'Explora nuestros esenciales de maquillaje y cuidado facial. Haz tu pedido en línea y coordina el pago directamente con nuestras asesoras.',
+        hero_boton_texto: cfg.hero_boton_texto ?? 'Explorar catálogo',
       });
     }
     setCargando(false);
@@ -309,6 +344,40 @@ export function PanelAdminUnificado({
     setMensaje(
       `Categoría "${limpia}" creada. Referencia asignada: ${obtenerPrefijoCategoria(limpia)}-001.`
     );
+    await cargarCatalogoAdmin();
+  }
+
+  async function eliminarCategoria(cat: string) {
+    limpiarAvisos();
+
+    const asociados = productos.filter((p) => p.categoria === cat).length;
+    if (asociados > 0) {
+      setError(
+        `No se puede eliminar la categoría "${cat}" porque tiene ${asociados} ${
+          asociados === 1 ? 'producto asignado' : 'productos asignados'
+        }. Cámbialos de categoría o bórralos primero.`
+      );
+      return;
+    }
+
+    if (categorias.length <= 1) {
+      setError('Debe existir al menos una categoría en el catálogo.');
+      return;
+    }
+
+    const confirmado = window.confirm(`¿Seguro que deseas eliminar la categoría "${cat}"?`);
+    if (!confirmado) return;
+
+    setEliminandoCategoria(cat);
+    const { error: errDelCat } = await sb.from('categories').delete().eq('nombre', cat);
+    setEliminandoCategoria(null);
+
+    if (errDelCat) {
+      setError(`No se pudo eliminar la categoría: ${errDelCat.message}`);
+      return;
+    }
+
+    setMensaje(`Categoría "${cat}" eliminada.`);
     await cargarCatalogoAdmin();
   }
 
@@ -515,10 +584,10 @@ export function PanelAdminUnificado({
 
     setGuardandoConfig(false);
     if (errCfg) {
-      setError(`No se pudo guardar la publicidad: ${errCfg.message}`);
+      setError(`No se pudo guardar la configuración: ${errCfg.message}`);
       return;
     }
-    setMensaje('Cinta de contactos y banner publicitario actualizados en la tienda.');
+    setMensaje('Texto principal, cinta de contactos y propaganda actualizados en la tienda.');
   }
 
   const inputClass =
@@ -617,7 +686,7 @@ export function PanelAdminUnificado({
               : 'text-[#96644B] hover:bg-white/60'
           }`}
         >
-          Publicidad y Contactos
+          Portada y Publicidad
         </button>
       </nav>
 
@@ -782,9 +851,35 @@ export function PanelAdminUnificado({
           <div className="rounded-3xl bg-[#EAE0D5] p-6">
             <h2 className="font-serif text-2xl">1. Categorías del Catálogo</h2>
             <p className="mt-1 text-xs opacity-80">
-              Categorías actuales: {categorias.join(' · ')}
+              Crea nuevas categorías o pulsa ✕ para eliminar las que no tengan productos asignados.
             </p>
-            <div className="mt-3 flex max-w-md gap-2">
+
+            {/* Listado visual de categorías con botón eliminar */}
+            <div className="mt-3 flex flex-wrap gap-2">
+              {categorias.map((cat) => {
+                const conteo = productos.filter((p) => p.categoria === cat).length;
+                return (
+                  <span
+                    key={cat}
+                    className="inline-flex items-center gap-2 rounded-full border border-[#B89274] bg-white px-3.5 py-1.5 text-xs font-medium text-[#96644B]"
+                  >
+                    <span>{cat}</span>
+                    <span className="text-[11px] opacity-65">({conteo})</span>
+                    <button
+                      type="button"
+                      disabled={eliminandoCategoria === cat}
+                      onClick={() => eliminarCategoria(cat)}
+                      title={`Eliminar categoría ${cat}`}
+                      className="ml-0.5 rounded-full px-1.5 py-0.5 text-[11px] font-bold text-red-700 transition hover:bg-red-100 disabled:opacity-40"
+                    >
+                      {eliminandoCategoria === cat ? '...' : '✕'}
+                    </button>
+                  </span>
+                );
+              })}
+            </div>
+
+            <div className="mt-4 flex max-w-md gap-2">
               <input
                 placeholder="Nueva categoría (ej: Skincare, Labiales...)"
                 value={nuevaCategoria}
@@ -1123,107 +1218,298 @@ export function PanelAdminUnificado({
         </section>
       )}
 
-      {/* ==================== PESTAÑA 3: PROMOCIONES ==================== */}
+      {/* ==================== PESTAÑA 3: PROMOCIONES POR CATEGORÍA ==================== */}
       {pestana === 'promociones' && (
-        <section className="space-y-4">
-          <div>
-            <h2 className="font-serif text-2xl">Promociones con Animación</h2>
-            <p className="text-xs opacity-80">
-              Activa o desactiva descuentos en cualquier producto. Al activarlo, la tienda muestra
-              el precio anterior tachado y una etiqueta animada con el porcentaje de ahorro.
-            </p>
+        <section className="space-y-6">
+          {/* Bloque 1: Resumen de promociones activas */}
+          <div className="rounded-3xl bg-[#EAE0D5] p-6">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="font-serif text-2xl">
+                  1. Promociones Activas en la Tienda ({productosEnPromo.length})
+                </h2>
+                <p className="text-xs opacity-80">
+                  Vista rápida de los productos que actualmente tienen etiqueta animada de descuento
+                </p>
+              </div>
+            </div>
+
+            {productosEnPromo.length === 0 ? (
+              <p className="mt-3 rounded-2xl bg-[#F5EFE8] p-4 text-xs">
+                No hay promociones activas en este momento. Selecciona una categoría abajo para
+                activar una oferta.
+              </p>
+            ) : (
+              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {productosEnPromo.map((p) => {
+                  const descuento =
+                    p.precio > 0 && p.precio_promocion
+                      ? Math.round(((p.precio - p.precio_promocion) / p.precio) * 100)
+                      : 0;
+                  return (
+                    <div
+                      key={p.id}
+                      className="flex items-center justify-between gap-3 rounded-2xl bg-[#F5EFE8] p-3.5"
+                    >
+                      <div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="animate-promo-badge rounded-full bg-[#96644B] px-2 py-0.5 text-[10px] font-bold text-white">
+                            {descuento > 0 ? `-${descuento}%` : 'PROMO'}
+                          </span>
+                          <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-medium">
+                            {p.categoria}
+                          </span>
+                          <span className="text-[11px] opacity-70">{p.sku_referencia}</span>
+                        </div>
+                        <p className="mt-1 text-sm font-semibold">{p.nombre}</p>
+                        <p className="text-xs">
+                          <span className="line-through opacity-60">{cop(p.precio)}</span>{' '}
+                          <strong>{cop(Number(p.precio_promocion))}</strong>
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          limpiarAvisos();
+                          setCategoriaPromoSeleccionada(p.categoria);
+                          setPromoProdId(p.id);
+                          setPromoActiva(true);
+                          setPromoValor(
+                            p.precio_promocion ? String(p.precio_promocion) : ''
+                          );
+                        }}
+                        className="rounded-full border border-[#96644B] bg-white px-3.5 py-1.5 text-xs font-medium text-[#96644B] hover:bg-[#96644B] hover:text-white"
+                      >
+                        Editar
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
-          {productos.map((p) => (
-            <article key={p.id} className="space-y-3 rounded-2xl bg-[#EAE0D5] p-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <strong>{p.nombre}</strong>
-                    <span className="rounded-full bg-white px-2.5 py-0.5 text-xs">
-                      {p.sku_referencia}
-                    </span>
-                    {p.es_promocion && p.precio_promocion && (
-                      <span className="animate-promo-badge rounded-full bg-[#96644B] px-2.5 py-0.5 text-[11px] font-bold text-white">
-                        EN PROMO
-                      </span>
-                    )}
-                  </div>
-                  <p className="mt-1 text-sm">
-                    Normal: {cop(p.precio)}
-                    {p.es_promocion && p.precio_promocion
-                      ? ` · Oferta actual: ${cop(p.precio_promocion)}`
-                      : ' · Sin promoción'}
-                  </p>
-                </div>
+          {/* Bloque 2: Selector de categoría y productos agrupados */}
+          <div className="space-y-4">
+            <div>
+              <h2 className="font-serif text-2xl">2. Activar Promoción por Categoría</h2>
+              <p className="text-xs opacity-80">
+                Filtra por categoría para ubicar rápidamente el producto y configurar su precio de
+                oferta
+              </p>
+            </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (promoProdId === p.id) {
-                      setPromoProdId(null);
-                    } else {
-                      limpiarAvisos();
-                      setPromoProdId(p.id);
-                      setPromoActiva(p.es_promocion);
-                      setPromoValor(p.precio_promocion ? String(p.precio_promocion) : '');
-                    }
-                  }}
-                  className="rounded-full bg-[#96644B] px-4 py-2 text-xs font-medium text-white hover:bg-[#B89274]"
-                >
-                  {p.es_promocion ? 'Editar oferta' : 'Activar oferta'}
-                </button>
-              </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setCategoriaPromoSeleccionada('Todas')}
+                className={`rounded-full px-4 py-2 text-xs font-medium transition ${
+                  categoriaPromoSeleccionada === 'Todas'
+                    ? 'bg-[#96644B] text-white'
+                    : 'border border-[#96644B] bg-white text-[#96644B] hover:bg-[#EAE0D5]'
+                }`}
+              >
+                Todas las categorías ({productos.length})
+              </button>
 
-              {promoProdId === p.id && (
-                <div className="flex flex-wrap items-center gap-3 rounded-xl bg-[#F5EFE8] p-3 text-xs">
-                  <label className="flex items-center gap-2 font-medium">
-                    <input
-                      type="checkbox"
-                      checked={promoActiva}
-                      onChange={(e) => setPromoActiva(e.target.checked)}
-                    />
-                    Promoción activa
-                  </label>
+              {categorias.map((cat) => {
+                const totalCat = productos.filter((p) => p.categoria === cat).length;
+                const promosCat = productos.filter(
+                  (p) => p.categoria === cat && p.es_promocion && p.precio_promocion !== null
+                ).length;
 
-                  {promoActiva && (
-                    <input
-                      type="number"
-                      min={1}
-                      placeholder={`Menor a ${p.precio}`}
-                      value={promoValor}
-                      onChange={(e) => setPromoValor(e.target.value)}
-                      className="w-44 rounded-lg border border-[#B89274] bg-white px-3 py-1.5 text-sm"
-                    />
-                  )}
-
+                return (
                   <button
+                    key={cat}
                     type="button"
-                    onClick={() => guardarPromocionRapida(p)}
-                    className="rounded-full bg-[#96644B] px-4 py-1.5 font-medium text-white hover:bg-[#B89274]"
+                    onClick={() => setCategoriaPromoSeleccionada(cat)}
+                    className={`rounded-full px-4 py-2 text-xs font-medium transition ${
+                      categoriaPromoSeleccionada === cat
+                        ? 'bg-[#96644B] text-white'
+                        : 'border border-[#96644B] bg-white text-[#96644B] hover:bg-[#EAE0D5]'
+                    }`}
                   >
-                    Guardar oferta
+                    {cat} ({totalCat}
+                    {promosCat > 0 ? ` · ${promosCat} en promo` : ''})
                   </button>
+                );
+              })}
+            </div>
+
+            {categoriasParaPromociones.map((catGrupo) => {
+              const itemsCat = productos.filter((p) => p.categoria === catGrupo);
+              return (
+                <div key={catGrupo} className="space-y-3 rounded-3xl bg-[#EAE0D5]/70 p-5">
+                  <div className="flex items-center justify-between border-b border-[#D5BEA5] pb-2">
+                    <h3 className="font-serif text-xl">{catGrupo}</h3>
+                    <span className="text-xs opacity-75">
+                      {itemsCat.length} {itemsCat.length === 1 ? 'producto' : 'productos'}
+                    </span>
+                  </div>
+
+                  {itemsCat.length === 0 ? (
+                    <p className="text-xs opacity-75">
+                      No hay productos registrados en esta categoría.
+                    </p>
+                  ) : (
+                    itemsCat.map((p) => (
+                      <article key={p.id} className="space-y-3 rounded-2xl bg-[#EAE0D5] p-4">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <strong>{p.nombre}</strong>
+                              <span className="rounded-full bg-white px-2.5 py-0.5 text-xs">
+                                {p.sku_referencia}
+                              </span>
+                              {p.es_promocion && p.precio_promocion && (
+                                <span className="animate-promo-badge rounded-full bg-[#96644B] px-2.5 py-0.5 text-[11px] font-bold text-white">
+                                  EN PROMO
+                                </span>
+                              )}
+                            </div>
+                            <p className="mt-1 text-sm">
+                              Normal: {cop(p.precio)}
+                              {p.es_promocion && p.precio_promocion
+                                ? ` · Oferta actual: ${cop(p.precio_promocion)}`
+                                : ' · Sin promoción'}
+                            </p>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (promoProdId === p.id) {
+                                setPromoProdId(null);
+                              } else {
+                                limpiarAvisos();
+                                setPromoProdId(p.id);
+                                setPromoActiva(p.es_promocion);
+                                setPromoValor(
+                                  p.precio_promocion ? String(p.precio_promocion) : ''
+                                );
+                              }
+                            }}
+                            className="rounded-full bg-[#96644B] px-4 py-2 text-xs font-medium text-white hover:bg-[#B89274]"
+                          >
+                            {promoProdId === p.id
+                              ? 'Cerrar'
+                              : p.es_promocion
+                              ? 'Editar oferta'
+                              : 'Activar oferta'}
+                          </button>
+                        </div>
+
+                        {promoProdId === p.id && (
+                          <div className="flex flex-wrap items-center gap-3 rounded-xl bg-[#F5EFE8] p-3 text-xs">
+                            <label className="flex items-center gap-2 font-medium">
+                              <input
+                                type="checkbox"
+                                checked={promoActiva}
+                                onChange={(e) => setPromoActiva(e.target.checked)}
+                              />
+                              Promoción activa
+                            </label>
+
+                            {promoActiva && (
+                              <input
+                                type="number"
+                                min={1}
+                                placeholder={`Menor a ${p.precio}`}
+                                value={promoValor}
+                                onChange={(e) => setPromoValor(e.target.value)}
+                                className="w-44 rounded-lg border border-[#B89274] bg-white px-3 py-1.5 text-sm"
+                              />
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => guardarPromocionRapida(p)}
+                              className="rounded-full bg-[#96644B] px-4 py-1.5 font-medium text-white hover:bg-[#B89274]"
+                            >
+                              Guardar oferta
+                            </button>
+                          </div>
+                        )}
+                      </article>
+                    ))
+                  )}
                 </div>
-              )}
-            </article>
-          ))}
+              );
+            })}
+          </div>
         </section>
       )}
 
-      {/* ==================== PESTAÑA 4: PUBLICIDAD Y CONTACTOS ==================== */}
+      {/* ==================== PESTAÑA 4: PORTADA Y PUBLICIDAD ==================== */}
       {pestana === 'publicidad' && (
         <section className="rounded-3xl bg-[#EAE0D5] p-6">
-          <h2 className="font-serif text-2xl">Letrero Deslizante y Propaganda</h2>
+          <h2 className="font-serif text-2xl">Textos de Portada, Contactos y Propaganda</h2>
           <p className="mt-1 text-xs opacity-80">
-            Personaliza la cinta superior que se mueve hacia la izquierda y el banner de anuncios.
+            Edita los textos principales que ven tus clientes al abrir la tienda.
           </p>
 
           <form onSubmit={guardarPublicidad} className="mt-4 space-y-5">
+            {/* Bloque 1: Texto principal de la portada (Hero) */}
+            <div className="space-y-3 rounded-2xl bg-[#F5EFE8] p-4">
+              <span className="block text-sm font-semibold">
+                1. Texto Principal de Portada (Sección de bienvenida)
+              </span>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs">Etiqueta superior pequeña</label>
+                  <input
+                    value={config.hero_etiqueta}
+                    onChange={(e) =>
+                      setConfig({ ...config, hero_etiqueta: e.target.value })
+                    }
+                    placeholder="Ej: Colección Oficial"
+                    className={inputClass}
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs">Texto del botón principal</label>
+                  <input
+                    value={config.hero_boton_texto}
+                    onChange={(e) =>
+                      setConfig({ ...config, hero_boton_texto: e.target.value })
+                    }
+                    placeholder="Ej: Explorar catálogo"
+                    className={inputClass}
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-xs">Título principal grande</label>
+                  <input
+                    value={config.hero_titulo}
+                    onChange={(e) => setConfig({ ...config, hero_titulo: e.target.value })}
+                    placeholder="Ej: Realza tu belleza natural con fórmulas seleccionadas"
+                    className={inputClass}
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-xs">Párrafo descriptivo</label>
+                  <textarea
+                    rows={2}
+                    value={config.hero_subtitulo}
+                    onChange={(e) =>
+                      setConfig({ ...config, hero_subtitulo: e.target.value })
+                    }
+                    className={inputClass}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Bloque 2: Cinta deslizante */}
             <div className="space-y-3 rounded-2xl bg-[#F5EFE8] p-4">
               <div className="flex items-center justify-between">
                 <span className="text-sm font-semibold">
-                  1. Cinta superior deslizante (Contactos, correo y redes)
+                  2. Cinta superior deslizante (Contactos, correo y redes)
                 </span>
                 <label className="flex items-center gap-2 text-xs font-medium">
                   <input
@@ -1261,10 +1547,11 @@ export function PanelAdminUnificado({
               </div>
             </div>
 
+            {/* Bloque 3: Banner de propaganda */}
             <div className="space-y-3 rounded-2xl bg-[#F5EFE8] p-4">
               <div className="flex items-center justify-between">
                 <span className="text-sm font-semibold">
-                  2. Banner de Propaganda modificable
+                  3. Banner de Propaganda modificable
                 </span>
                 <label className="flex items-center gap-2 text-xs font-medium">
                   <input
@@ -1317,7 +1604,7 @@ export function PanelAdminUnificado({
               disabled={guardandoConfig}
               className="rounded-full bg-[#96644B] px-6 py-2.5 text-sm font-medium text-white hover:bg-[#B89274] disabled:opacity-50"
             >
-              {guardandoConfig ? 'Guardando...' : 'Guardar publicidad y contactos'}
+              {guardandoConfig ? 'Guardando...' : 'Guardar textos y publicidad'}
             </button>
           </form>
         </section>
