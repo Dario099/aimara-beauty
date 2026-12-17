@@ -31,6 +31,13 @@ export type PedidoFila = {
   }[];
 };
 
+type CategoriaAdmin = {
+  nombre: string;
+  imagen_url: string | null;
+  grupo: string | null;
+  orden: number;
+};
+
 type TonoAdmin = {
   id: string;
   product_id: string;
@@ -107,7 +114,8 @@ const FORMATOS_PERMITIDOS = new Set([
   'image/webp',
   'image/avif',
 ]);
-const MAX_PESO_IMAGEN = 10 * 1024 * 1024; // 10 MB sin compresión destructiva
+const MAX_PESO_IMAGEN = 10 * 1024 * 1024;
+const GRUPOS_SUGERIDOS = ['Makeup', 'Skincare', 'Beauty'];
 
 const cop = (n: number) => `$${Math.round(n).toLocaleString('es-CO')} COP`;
 
@@ -163,6 +171,8 @@ function obtenerPrefijoCategoria(cat: string): string {
     .toUpperCase();
 
   if (limpia === 'MAKEUP') return 'MK';
+  if (limpia === 'BEAUTY') return 'BEU';
+  if (limpia === 'SKINCARE') return 'SKI';
   const soloAlfanumerico = limpia.replace(/[^A-Z0-9]/g, '');
   return soloAlfanumerico.slice(0, 3) || 'PRD';
 }
@@ -332,9 +342,32 @@ export function PanelAdminUnificado({
   const [cargando, setCargando] = useState(true);
   const [productos, setProductos] = useState<ProductoAdmin[]>([]);
   const [tonosPorProducto, setTonosPorProducto] = useState<Record<string, TonoAdmin[]>>({});
-  const [categorias, setCategorias] = useState<string[]>(['Makeup', 'Beauty']);
+
+  // Categorías con foto, grupo y orden
+  const [categoriasInfo, setCategoriasInfo] = useState<CategoriaAdmin[]>([
+    { nombre: 'Bases', imagen_url: null, grupo: 'Makeup', orden: 1 },
+    { nombre: 'Gloss', imagen_url: null, grupo: 'Makeup', orden: 2 },
+  ]);
   const [nuevaCategoria, setNuevaCategoria] = useState('');
+  const [nuevoGrupoCat, setNuevoGrupoCat] = useState('Makeup');
+  const [nuevoOrdenCat, setNuevoOrdenCat] = useState('0');
+  const [archivoFotoNuevaCat, setArchivoFotoNuevaCat] = useState<File | null>(null);
+  const [previewFotoNuevaCat, setPreviewFotoNuevaCat] = useState<string | null>(null);
+  const [creandoCat, setCreandoCat] = useState(false);
+
+  const [editandoCatNombre, setEditandoCatNombre] = useState<string | null>(null);
+  const [editGrupoCat, setEditGrupoCat] = useState('Makeup');
+  const [editOrdenCat, setEditOrdenCat] = useState('0');
+  const [editImagenUrlCat, setEditImagenUrlCat] = useState<string | null>(null);
+  const [archivoFotoEditCat, setArchivoFotoEditCat] = useState<File | null>(null);
+  const [previewFotoEditCat, setPreviewFotoEditCat] = useState<string | null>(null);
+  const [guardandoCatEdit, setGuardandoCatEdit] = useState(false);
   const [eliminandoCategoria, setEliminandoCategoria] = useState<string | null>(null);
+
+  const categorias = useMemo(
+    () => categoriasInfo.map((c) => c.nombre),
+    [categoriasInfo]
+  );
 
   const [marcas, setMarcas] = useState<string[]>([]);
   const [nuevaMarca, setNuevaMarca] = useState('');
@@ -362,7 +395,7 @@ export function PanelAdminUnificado({
   // Nuevo producto
   const [nombre, setNombre] = useState('');
   const [descripcion, setDescripcion] = useState('');
-  const [categoria, setCategoria] = useState('Makeup');
+  const [categoria, setCategoria] = useState('Bases');
   const [marcaProducto, setMarcaProducto] = useState('');
   const [precio, setPrecio] = useState('');
   const [esPromocion, setEsPromocion] = useState(false);
@@ -383,7 +416,7 @@ export function PanelAdminUnificado({
   const [tonosEliminadosIds, setTonosEliminadosIds] = useState<string[]>([]);
   const [formEdit, setFormEdit] = useState<FormEdicionProducto>({
     nombre: '',
-    categoria: 'Makeup',
+    categoria: 'Bases',
     marca: '',
     precio: '',
     stock: '0',
@@ -413,12 +446,12 @@ export function PanelAdminUnificado({
   );
 
   const stockTotalTonosNuevos = useMemo(
-    () => tonosNuevos.reduce((acc, t) => acc + (Math.max(0, parseInt(t.stock, 10) || 0)), 0),
+    () => tonosNuevos.reduce((acc, t) => acc + Math.max(0, parseInt(t.stock, 10) || 0), 0),
     [tonosNuevos]
   );
 
   const stockTotalTonosEdit = useMemo(
-    () => tonosEdit.reduce((acc, t) => acc + (Math.max(0, parseInt(t.stock, 10) || 0)), 0),
+    () => tonosEdit.reduce((acc, t) => acc + Math.max(0, parseInt(t.stock, 10) || 0), 0),
     [tonosEdit]
   );
 
@@ -451,13 +484,17 @@ export function PanelAdminUnificado({
     const [
       { data: prods },
       { data: tonosData },
-      { data: cats },
+      resCats,
       { data: brds },
       { data: cfg },
     ] = await Promise.all([
       sb.from('products').select('*').order('creado_en', { ascending: false }),
       sb.from('product_tones').select('*').order('orden', { ascending: true }),
-      sb.from('categories').select('nombre').order('nombre', { ascending: true }),
+      sb
+        .from('categories')
+        .select('nombre, imagen_url, grupo, orden')
+        .order('orden', { ascending: true })
+        .order('nombre', { ascending: true }),
       sb.from('brands').select('nombre').order('nombre', { ascending: true }),
       sb.from('configuracion_tienda').select('*').eq('id', 1).maybeSingle(),
     ]);
@@ -473,17 +510,42 @@ export function PanelAdminUnificado({
     }
     setTonosPorProducto(mapaTonos);
 
-    if (cats && cats.length > 0) {
-      const lista = cats.map((c: { nombre: string }) => c.nombre);
-      setCategorias(lista);
-      if (!lista.includes(categoria)) setCategoria(lista[0]);
+    if (!resCats.error && resCats.data && resCats.data.length > 0) {
+      const listaObj: CategoriaAdmin[] = resCats.data.map(
+        (c: Record<string, unknown>, idx: number) => ({
+          nombre: String(c.nombre ?? ''),
+          imagen_url: typeof c.imagen_url === 'string' ? c.imagen_url : null,
+          grupo: typeof c.grupo === 'string' ? c.grupo : 'Makeup',
+          orden: typeof c.orden === 'number' ? c.orden : idx,
+        })
+      );
+      setCategoriasInfo(listaObj);
+      const nombres = listaObj.map((c) => c.nombre);
+      if (!nombres.includes(categoria)) setCategoria(nombres[0]);
       if (
         categoriaPromoSeleccionada !== 'Todas' &&
-        !lista.includes(categoriaPromoSeleccionada)
+        !nombres.includes(categoriaPromoSeleccionada)
       ) {
         setCategoriaPromoSeleccionada('Todas');
       }
+    } else {
+      const { data: catsSimples } = await sb
+        .from('categories')
+        .select('nombre')
+        .order('nombre', { ascending: true });
+      if (catsSimples && catsSimples.length > 0) {
+        const listaObj = catsSimples.map((c: { nombre: string }, idx: number) => ({
+          nombre: c.nombre,
+          imagen_url: null,
+          grupo: 'Makeup',
+          orden: idx,
+        }));
+        setCategoriasInfo(listaObj);
+        const nombres = listaObj.map((c) => c.nombre);
+        if (!nombres.includes(categoria)) setCategoria(nombres[0]);
+      }
     }
+
     if (brds) {
       const listaMarcas = brds.map((b: { nombre: string }) => b.nombre);
       setMarcas(listaMarcas);
@@ -522,6 +584,173 @@ export function PanelAdminUnificado({
     setMensaje(null);
   }
 
+  // ===== Categorías con foto =====
+  function seleccionarFotoNuevaCat(archivo: File) {
+    limpiarAvisos();
+    const err = validarArchivoImagen(archivo);
+    if (err) {
+      setError(err);
+      return;
+    }
+    if (previewFotoNuevaCat) URL.revokeObjectURL(previewFotoNuevaCat);
+    setArchivoFotoNuevaCat(archivo);
+    setPreviewFotoNuevaCat(URL.createObjectURL(archivo));
+  }
+
+  function limpiarFotoNuevaCat() {
+    if (previewFotoNuevaCat) URL.revokeObjectURL(previewFotoNuevaCat);
+    setArchivoFotoNuevaCat(null);
+    setPreviewFotoNuevaCat(null);
+  }
+
+  function abrirEdicionCategoria(cat: CategoriaAdmin) {
+    if (editandoCatNombre === cat.nombre) {
+      if (previewFotoEditCat) URL.revokeObjectURL(previewFotoEditCat);
+      setArchivoFotoEditCat(null);
+      setPreviewFotoEditCat(null);
+      setEditandoCatNombre(null);
+      return;
+    }
+    limpiarAvisos();
+    if (previewFotoEditCat) URL.revokeObjectURL(previewFotoEditCat);
+    setArchivoFotoEditCat(null);
+    setPreviewFotoEditCat(null);
+    setEditandoCatNombre(cat.nombre);
+    setEditGrupoCat(cat.grupo || 'Makeup');
+    setEditOrdenCat(String(cat.orden ?? 0));
+    setEditImagenUrlCat(cat.imagen_url);
+  }
+
+  function seleccionarFotoEditCat(archivo: File) {
+    limpiarAvisos();
+    const err = validarArchivoImagen(archivo);
+    if (err) {
+      setError(err);
+      return;
+    }
+    if (previewFotoEditCat) URL.revokeObjectURL(previewFotoEditCat);
+    setArchivoFotoEditCat(archivo);
+    setPreviewFotoEditCat(URL.createObjectURL(archivo));
+  }
+
+  function limpiarFotoEditCat() {
+    if (previewFotoEditCat) URL.revokeObjectURL(previewFotoEditCat);
+    setArchivoFotoEditCat(null);
+    setPreviewFotoEditCat(null);
+    setEditImagenUrlCat(null);
+  }
+
+  async function crearCategoria() {
+    const limpia = nuevaCategoria.trim();
+    if (!limpia) return;
+    limpiarAvisos();
+
+    setCreandoCat(true);
+    try {
+      let urlFoto: string | null = null;
+      if (archivoFotoNuevaCat) {
+        urlFoto = await subirImagenASupabase(archivoFotoNuevaCat, 'categorias');
+      }
+
+      const { error: errCat } = await sb.from('categories').insert({
+        nombre: limpia,
+        grupo: nuevoGrupoCat.trim() || 'Makeup',
+        orden: parseInt(nuevoOrdenCat, 10) || 0,
+        imagen_url: urlFoto,
+      });
+
+      if (errCat) {
+        throw new Error(`No se pudo crear la categoría: ${errCat.message}`);
+      }
+
+      setNuevaCategoria('');
+      setNuevoOrdenCat('0');
+      limpiarFotoNuevaCat();
+      setCategoria(limpia);
+      setMensaje(
+        `Categoría "${limpia}" creada. Referencia asignada: ${obtenerPrefijoCategoria(limpia)}-001.`
+      );
+      await cargarCatalogoAdmin();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error creando categoría.');
+    } finally {
+      setCreandoCat(false);
+    }
+  }
+
+  async function guardarEdicionCategoria() {
+    if (!editandoCatNombre) return;
+    limpiarAvisos();
+
+    setGuardandoCatEdit(true);
+    try {
+      let urlFinal = editImagenUrlCat;
+      if (archivoFotoEditCat) {
+        urlFinal = await subirImagenASupabase(archivoFotoEditCat, 'categorias');
+      }
+
+      const { error: errUpd } = await sb
+        .from('categories')
+        .update({
+          grupo: editGrupoCat.trim() || 'Makeup',
+          orden: parseInt(editOrdenCat, 10) || 0,
+          imagen_url: urlFinal,
+        })
+        .eq('nombre', editandoCatNombre);
+
+      if (errUpd) {
+        throw new Error(`No se pudo actualizar la categoría: ${errUpd.message}`);
+      }
+
+      if (previewFotoEditCat) URL.revokeObjectURL(previewFotoEditCat);
+      setArchivoFotoEditCat(null);
+      setPreviewFotoEditCat(null);
+      setMensaje(`Categoría "${editandoCatNombre}" actualizada.`);
+      setEditandoCatNombre(null);
+      await cargarCatalogoAdmin();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error guardando categoría.');
+    } finally {
+      setGuardandoCatEdit(false);
+    }
+  }
+
+  async function eliminarCategoria(cat: string) {
+    limpiarAvisos();
+
+    const asociados = productos.filter((p) => p.categoria === cat).length;
+    if (asociados > 0) {
+      setError(
+        `No se puede eliminar la categoría "${cat}" porque tiene ${asociados} ${
+          asociados === 1 ? 'producto asignado' : 'productos asignados'
+        }. Cámbialos de categoría o bórralos primero.`
+      );
+      return;
+    }
+
+    if (categorias.length <= 1) {
+      setError('Debe existir al menos una categoría en el catálogo.');
+      return;
+    }
+
+    const confirmado = window.confirm(`¿Seguro que deseas eliminar la categoría "${cat}"?`);
+    if (!confirmado) return;
+
+    setEliminandoCategoria(cat);
+    const { error: errDelCat } = await sb.from('categories').delete().eq('nombre', cat);
+    setEliminandoCategoria(null);
+
+    if (errDelCat) {
+      setError(`No se pudo eliminar la categoría: ${errDelCat.message}`);
+      return;
+    }
+
+    if (editandoCatNombre === cat) setEditandoCatNombre(null);
+    setMensaje(`Categoría "${cat}" eliminada.`);
+    await cargarCatalogoAdmin();
+  }
+
+  // ===== Fotos de productos y tonos =====
   function seleccionarFotoPrincipalNuevo(archivo: File) {
     limpiarAvisos();
     const err = validarArchivoImagen(archivo);
@@ -626,6 +855,7 @@ export function PanelAdminUnificado({
     }
   }
 
+  // ===== Marcas =====
   async function alternarModoMarcas() {
     limpiarAvisos();
     const nuevoEstado = !config.marcas_activas;
@@ -697,6 +927,7 @@ export function PanelAdminUnificado({
     await cargarCatalogoAdmin();
   }
 
+  // ===== Pedidos =====
   async function borrarPedidoCompleto(numeroOrden: string) {
     const confirmado = window.confirm(
       `¿Seguro que deseas borrar por completo el pedido ${numeroOrden} de la página y de la base de datos? Esta acción no se puede deshacer.`
@@ -727,57 +958,7 @@ export function PanelAdminUnificado({
     }
   }
 
-  async function crearCategoria() {
-    const limpia = nuevaCategoria.trim();
-    if (!limpia) return;
-    limpiarAvisos();
-    const { error: errCat } = await sb.from('categories').insert({ nombre: limpia });
-    if (errCat) {
-      setError(`No se pudo crear la categoría: ${errCat.message}`);
-      return;
-    }
-    setNuevaCategoria('');
-    setCategoria(limpia);
-    setMensaje(
-      `Categoría "${limpia}" creada. Referencia asignada: ${obtenerPrefijoCategoria(limpia)}-001.`
-    );
-    await cargarCatalogoAdmin();
-  }
-
-  async function eliminarCategoria(cat: string) {
-    limpiarAvisos();
-
-    const asociados = productos.filter((p) => p.categoria === cat).length;
-    if (asociados > 0) {
-      setError(
-        `No se puede eliminar la categoría "${cat}" porque tiene ${asociados} ${
-          asociados === 1 ? 'producto asignado' : 'productos asignados'
-        }. Cámbialos de categoría o bórralos primero.`
-      );
-      return;
-    }
-
-    if (categorias.length <= 1) {
-      setError('Debe existir al menos una categoría en el catálogo.');
-      return;
-    }
-
-    const confirmado = window.confirm(`¿Seguro que deseas eliminar la categoría "${cat}"?`);
-    if (!confirmado) return;
-
-    setEliminandoCategoria(cat);
-    const { error: errDelCat } = await sb.from('categories').delete().eq('nombre', cat);
-    setEliminandoCategoria(null);
-
-    if (errDelCat) {
-      setError(`No se pudo eliminar la categoría: ${errDelCat.message}`);
-      return;
-    }
-
-    setMensaje(`Categoría "${cat}" eliminada.`);
-    await cargarCatalogoAdmin();
-  }
-
+  // ===== Productos =====
   async function crearProducto(e: FormEvent) {
     e.preventDefault();
     limpiarAvisos();
@@ -1239,7 +1420,6 @@ export function PanelAdminUnificado({
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">
-      {/* Cabecera superior */}
       <header className="flex flex-wrap items-center justify-between gap-4 border-b border-[#D5BEA5] pb-4">
         <div>
           <h1 className="font-serif text-3xl">AIMARA · Panel de Administración</h1>
@@ -1268,7 +1448,6 @@ export function PanelAdminUnificado({
         </div>
       </header>
 
-      {/* Menú ordenado de secciones */}
       <nav className="flex flex-wrap gap-2 rounded-2xl bg-[#EAE0D5] p-2">
         <button
           type="button"
@@ -1488,50 +1667,181 @@ export function PanelAdminUnificado({
       {/* ==================== PESTAÑA 2: PRODUCTOS, CATEGORÍAS Y MARCAS ==================== */}
       {pestana === 'productos' && (
         <section className="space-y-8">
-          {/* Bloque 1: Categorías */}
-          <div className="rounded-3xl bg-[#EAE0D5] p-6">
-            <h2 className="font-serif text-2xl">1. Categorías del Catálogo</h2>
-            <p className="mt-1 text-xs opacity-80">
-              Crea nuevas categorías o pulsa ✕ para eliminar las que no tengan productos asignados.
-            </p>
+          {/* Bloque 1: Categorías con imagen, grupo y orden */}
+          <div className="space-y-4 rounded-3xl bg-[#EAE0D5] p-6">
+            <div>
+              <h2 className="font-serif text-2xl">1. Categorías con Imagen (Carrusel Animado)</h2>
+              <p className="mt-1 text-xs opacity-80">
+                Sube una foto desde tu dispositivo para cada categoría (Bases, Gloss, Paletas, etc.) y
+                asígnala a su línea (Makeup, Skincare o Beauty).
+              </p>
+            </div>
 
-            <div className="mt-3 flex flex-wrap gap-2">
-              {categorias.map((cat) => {
-                const conteo = productos.filter((p) => p.categoria === cat).length;
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {categoriasInfo.map((cat) => {
+                const conteo = productos.filter((p) => p.categoria === cat.nombre).length;
+                const enEdicion = editandoCatNombre === cat.nombre;
+
                 return (
-                  <span
-                    key={cat}
-                    className="inline-flex items-center gap-2 rounded-full border border-[#B89274] bg-white px-3.5 py-1.5 text-xs font-medium text-[#96644B]"
+                  <div
+                    key={cat.nombre}
+                    className={`flex items-center justify-between gap-2 rounded-2xl border bg-white p-3 ${
+                      enEdicion ? 'border-[#96644B] ring-1 ring-[#96644B]/30' : 'border-[#D5BEA5]'
+                    }`}
                   >
-                    <span>{cat}</span>
-                    <span className="text-[11px] opacity-65">({conteo})</span>
-                    <button
-                      type="button"
-                      disabled={eliminandoCategoria === cat}
-                      onClick={() => eliminarCategoria(cat)}
-                      title={`Eliminar categoría ${cat}`}
-                      className="ml-0.5 rounded-full px-1.5 py-0.5 text-[11px] font-bold text-red-700 transition hover:bg-red-100 disabled:opacity-40"
-                    >
-                      {eliminandoCategoria === cat ? '...' : '✕'}
-                    </button>
-                  </span>
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      {cat.imagen_url ? (
+                        <img
+                          src={cat.imagen_url}
+                          alt={cat.nombre}
+                          className="h-11 w-11 shrink-0 rounded-full border border-[#D5BEA5] object-cover object-center"
+                        />
+                      ) : (
+                        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-dashed border-[#B89274] bg-[#F5EFE8] font-serif text-xs text-[#96644B]">
+                          {cat.nombre.slice(0, 2).toUpperCase()}
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold">{cat.nombre}</p>
+                        <p className="text-[11px] opacity-70">
+                          {cat.grupo || 'Makeup'} · Orden {cat.orden} · {conteo} prod.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => abrirEdicionCategoria(cat)}
+                        className="rounded-full border border-[#96644B] bg-[#F5EFE8] px-2.5 py-1 text-[11px] font-medium text-[#96644B] hover:bg-[#96644B] hover:text-white"
+                      >
+                        {enEdicion ? 'Cerrar' : 'Foto'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={eliminandoCategoria === cat.nombre}
+                        onClick={() => eliminarCategoria(cat.nombre)}
+                        title={`Eliminar categoría ${cat.nombre}`}
+                        className="rounded-full px-1.5 py-1 text-xs font-bold text-red-700 hover:bg-red-100 disabled:opacity-40"
+                      >
+                        {eliminandoCategoria === cat.nombre ? '...' : '✕'}
+                      </button>
+                    </div>
+                  </div>
                 );
               })}
             </div>
 
-            <div className="mt-4 flex max-w-md gap-2">
-              <input
-                placeholder="Nueva categoría (ej: Skincare, Labiales...)"
-                value={nuevaCategoria}
-                onChange={(e) => setNuevaCategoria(e.target.value)}
-                className={inputClass}
-              />
+            {editandoCatNombre && (
+              <div className="space-y-3 rounded-2xl border border-[#96644B]/40 bg-[#F5EFE8] p-4">
+                <h3 className="font-serif text-lg">
+                  Editar categoría: {editandoCatNombre}
+                </h3>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium">Línea / Grupo</label>
+                    <input
+                      list="lista-grupos-cat"
+                      value={editGrupoCat}
+                      onChange={(e) => setEditGrupoCat(e.target.value)}
+                      className={inputClass}
+                      placeholder="Makeup, Skincare o Beauty"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium">Orden en el carrusel</label>
+                    <input
+                      type="number"
+                      value={editOrdenCat}
+                      onChange={(e) => setEditOrdenCat(e.target.value)}
+                      className={inputClass}
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <SelectorFotoDispositivo
+                      label={`Foto circular para "${editandoCatNombre}"`}
+                      urlActual={previewFotoEditCat ?? editImagenUrlCat}
+                      onSeleccionar={seleccionarFotoEditCat}
+                      onLimpiar={limpiarFotoEditCat}
+                    />
+                  </div>
+                </div>
+
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={guardandoCatEdit}
+                    onClick={guardarEdicionCategoria}
+                    className="rounded-full bg-[#96644B] px-5 py-2 text-xs font-medium text-white hover:bg-[#B89274] disabled:opacity-50"
+                  >
+                    {guardandoCatEdit ? 'Guardando...' : 'Guardar categoría'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditandoCatNombre(null)}
+                    className="rounded-full border border-[#96644B] px-5 py-2 text-xs font-medium text-[#96644B]"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <datalist id="lista-grupos-cat">
+              {GRUPOS_SUGERIDOS.map((g) => (
+                <option key={g} value={g} />
+              ))}
+            </datalist>
+
+            <div className="space-y-3 rounded-2xl bg-[#F5EFE8] p-4">
+              <p className="text-sm font-semibold">Agregar nueva categoría</p>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium">Nombre</label>
+                  <input
+                    placeholder="Ej: Delineadores, Sérums..."
+                    value={nuevaCategoria}
+                    onChange={(e) => setNuevaCategoria(e.target.value)}
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium">Línea / Grupo</label>
+                  <input
+                    list="lista-grupos-cat"
+                    value={nuevoGrupoCat}
+                    onChange={(e) => setNuevoGrupoCat(e.target.value)}
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium">Orden</label>
+                  <input
+                    type="number"
+                    value={nuevoOrdenCat}
+                    onChange={(e) => setNuevoOrdenCat(e.target.value)}
+                    className={inputClass}
+                  />
+                </div>
+                <div className="sm:col-span-3">
+                  <SelectorFotoDispositivo
+                    compacto
+                    label="Foto de la nueva categoría (opcional)"
+                    urlActual={previewFotoNuevaCat}
+                    onSeleccionar={seleccionarFotoNuevaCat}
+                    onLimpiar={limpiarFotoNuevaCat}
+                  />
+                </div>
+              </div>
+
               <button
                 type="button"
+                disabled={creandoCat || !nuevaCategoria.trim()}
                 onClick={crearCategoria}
-                className="rounded-xl bg-[#96644B] px-5 text-xs font-medium text-white hover:bg-[#B89274]"
+                className="rounded-full bg-[#96644B] px-5 py-2 text-xs font-medium text-white hover:bg-[#B89274] disabled:opacity-50"
               >
-                Agregar
+                {creandoCat ? 'Creando...' : 'Agregar categoría'}
               </button>
             </div>
           </div>

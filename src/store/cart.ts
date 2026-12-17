@@ -28,6 +28,12 @@ export type NuevoItemCarrito = {
   tono_color?: string | null;
 };
 
+export type ResultadoCarrito = {
+  ok: boolean;
+  motivo: 'ok' | 'tope' | 'agotado' | 'tono_requerido' | 'error';
+  mensaje?: string;
+};
+
 export const MENSAJE_TOPE = 'Ya agregaste la cantidad máxima disponible en inventario.';
 const STORAGE_KEY = 'aimara_carrito_v1';
 const VACIO: ItemCarrito[] = [];
@@ -96,8 +102,7 @@ function hidratarDesdeStorage() {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return;
-    const parsed = JSON.parse(raw);
-    estado = normalizarItems(parsed);
+    estado = normalizarItems(JSON.parse(raw));
     emitir();
   } catch {
     estado = [];
@@ -161,10 +166,10 @@ async function verificarStock(
   sku: string,
   tonoId: string | null,
   cantidadDeseada: number
-): Promise<'ok' | 'tope' | 'agotado'> {
+): Promise<ResultadoCarrito> {
   try {
     const params = new URLSearchParams({
-      sku,
+      sku: sku.trim(),
       cantidad: String(cantidadDeseada),
     });
     if (tonoId) params.set('tono_id', tonoId);
@@ -172,19 +177,68 @@ async function verificarStock(
     const res = await fetch(`/api/stock?${params.toString()}`, {
       cache: 'no-store',
     });
-    if (!res.ok) return 'tope';
-    const data = (await res.json()) as { ok?: boolean; motivo?: string };
-    if (data.ok) return 'ok';
-    if (data.motivo === 'agotado') return 'agotado';
-    return 'tope';
+
+    const data = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      motivo?: string;
+      mensaje?: string;
+    } | null;
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        motivo: 'error',
+        mensaje:
+          data?.mensaje ||
+          `No se pudo verificar el inventario (error ${res.status}). Intenta nuevamente.`,
+      };
+    }
+
+    if (data?.ok) {
+      return { ok: true, motivo: 'ok' };
+    }
+
+    if (data?.motivo === 'agotado') {
+      return {
+        ok: false,
+        motivo: 'agotado',
+        mensaje: data.mensaje || 'Este producto o tono ya se agotó.',
+      };
+    }
+
+    if (data?.motivo === 'tono_requerido') {
+      return {
+        ok: false,
+        motivo: 'tono_requerido',
+        mensaje: data.mensaje || 'Selecciona un tono disponible antes de agregar.',
+      };
+    }
+
+    if (data?.motivo === 'tope') {
+      return {
+        ok: false,
+        motivo: 'tope',
+        mensaje: data.mensaje || MENSAJE_TOPE,
+      };
+    }
+
+    return {
+      ok: false,
+      motivo: 'error',
+      mensaje: data?.mensaje || 'No fue posible validar la disponibilidad en este momento.',
+    };
   } catch {
-    return 'tope';
+    return {
+      ok: false,
+      motivo: 'error',
+      mensaje: 'Error de conexión al verificar disponibilidad. Revisa tu internet e intenta otra vez.',
+    };
   }
 }
 
 export async function agregarAlCarrito(
   nuevo: NuevoItemCarrito
-): Promise<'ok' | 'tope' | 'agotado'> {
+): Promise<ResultadoCarrito> {
   hidratarDesdeStorage();
   const tonoId = nuevo.tono_id ?? null;
   const clave = construirClave(nuevo.sku, tonoId);
@@ -192,7 +246,7 @@ export async function agregarAlCarrito(
   const cantidadDeseada = (existente?.cantidad ?? 0) + 1;
 
   const check = await verificarStock(nuevo.sku, tonoId, cantidadDeseada);
-  if (check !== 'ok') return check;
+  if (!check.ok) return check;
 
   if (existente) {
     guardarEnStorage(
@@ -230,31 +284,31 @@ export async function agregarAlCarrito(
     ]);
   }
 
-  return 'ok';
+  return { ok: true, motivo: 'ok' };
 }
 
 export async function cambiarCantidadCarrito(
   claveOSku: string,
   nuevaCantidad: number
-): Promise<'ok' | 'tope' | 'agotado'> {
+): Promise<ResultadoCarrito> {
   hidratarDesdeStorage();
   const item = estado.find((i) => i.clave === claveOSku || i.sku === claveOSku);
-  if (!item) return 'ok';
+  if (!item) return { ok: true, motivo: 'ok' };
 
   if (nuevaCantidad <= 0) {
     guardarEnStorage(estado.filter((i) => i.clave !== item.clave));
-    return 'ok';
+    return { ok: true, motivo: 'ok' };
   }
 
   if (nuevaCantidad > item.cantidad) {
     const check = await verificarStock(item.sku, item.tono_id, nuevaCantidad);
-    if (check !== 'ok') return check;
+    if (!check.ok) return check;
   }
 
   guardarEnStorage(
     estado.map((i) => (i.clave === item.clave ? { ...i, cantidad: nuevaCantidad } : i))
   );
-  return 'ok';
+  return { ok: true, motivo: 'ok' };
 }
 
 export function quitarDelCarrito(claveOSku: string) {
