@@ -1,9 +1,17 @@
 'use client';
 
-import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from 'react';
 import { useRouter } from 'next/navigation';
 import { createBrowserClient } from '@supabase/ssr';
 import { ConfirmarPago } from './ConfirmarPago';
+import { SelectorColorFoto } from '@/components/admin/SelectorColorFoto';
 
 export type PedidoFila = {
   numero_orden: string;
@@ -202,10 +210,11 @@ function construirUrlWhatsappPedido(p: PedidoFila): string {
 
   const detalleBolsa = p.order_items
     .map((item) => {
+      const textoTono = item.tono_nombre ? ` — Tono: ${item.tono_nombre}` : '';
       const precioLinea = item.precio_unitario
         ? ` — ${cop(Number(item.precio_unitario) * Number(item.cantidad))}`
         : '';
-      return `• ${item.cantidad} x ${item.nombre_producto} (Ref. ${item.sku_referencia})${precioLinea}`;
+      return `• ${item.cantidad} x ${item.nombre_producto}${textoTono} (Ref. ${item.sku_referencia})${precioLinea}`;
     })
     .join('\n');
 
@@ -335,7 +344,9 @@ export function PanelAdminUnificado({
 }) {
   const router = useRouter();
   const [pestana, setPestana] = useState<PestanaAdmin>('pedidos');
-  const [filtroPedidos, setFiltroPedidos] = useState<'PENDIENTE_PAGO' | 'PAGADO'>('PENDIENTE_PAGO');
+  const [filtroPedidos, setFiltroPedidos] = useState<'PENDIENTE_PAGO' | 'PAGADO'>(
+    'PENDIENTE_PAGO'
+  );
   const [listaPedidos, setListaPedidos] = useState<PedidoFila[]>(pedidos);
   const [eliminandoPedido, setEliminandoPedido] = useState<string | null>(null);
 
@@ -427,7 +438,8 @@ export function PanelAdminUnificado({
   });
 
   // Promociones por categoría
-  const [categoriaPromoSeleccionada, setCategoriaPromoSeleccionada] = useState<string>('Todas');
+  const [categoriaPromoSeleccionada, setCategoriaPromoSeleccionada] =
+    useState<string>('Todas');
   const [promoProdId, setPromoProdId] = useState<string | null>(null);
   const [promoActiva, setPromoActiva] = useState(false);
   const [promoValor, setPromoValor] = useState('');
@@ -446,12 +458,20 @@ export function PanelAdminUnificado({
   );
 
   const stockTotalTonosNuevos = useMemo(
-    () => tonosNuevos.reduce((acc, t) => acc + Math.max(0, parseInt(t.stock, 10) || 0), 0),
+    () =>
+      tonosNuevos.reduce(
+        (acc, t) => acc + Math.max(0, parseInt(t.stock, 10) || 0),
+        0
+      ),
     [tonosNuevos]
   );
 
   const stockTotalTonosEdit = useMemo(
-    () => tonosEdit.reduce((acc, t) => acc + Math.max(0, parseInt(t.stock, 10) || 0), 0),
+    () =>
+      tonosEdit.reduce(
+        (acc, t) => acc + Math.max(0, parseInt(t.stock, 10) || 0),
+        0
+      ),
     [tonosEdit]
   );
 
@@ -479,7 +499,7 @@ export function PanelAdminUnificado({
     return Array.from(setCats);
   }, [categoriaPromoSeleccionada, categorias, productos]);
 
-  async function cargarCatalogoAdmin() {
+  const cargarCatalogoAdmin = useCallback(async () => {
     setCargando(true);
     const [
       { data: prods },
@@ -521,13 +541,10 @@ export function PanelAdminUnificado({
       );
       setCategoriasInfo(listaObj);
       const nombres = listaObj.map((c) => c.nombre);
-      if (!nombres.includes(categoria)) setCategoria(nombres[0]);
-      if (
-        categoriaPromoSeleccionada !== 'Todas' &&
-        !nombres.includes(categoriaPromoSeleccionada)
-      ) {
-        setCategoriaPromoSeleccionada('Todas');
-      }
+      setCategoria((prev) => (nombres.includes(prev) ? prev : nombres[0]));
+      setCategoriaPromoSeleccionada((prev) =>
+        prev !== 'Todas' && !nombres.includes(prev) ? 'Todas' : prev
+      );
     } else {
       const { data: catsSimples } = await sb
         .from('categories')
@@ -542,16 +559,16 @@ export function PanelAdminUnificado({
         }));
         setCategoriasInfo(listaObj);
         const nombres = listaObj.map((c) => c.nombre);
-        if (!nombres.includes(categoria)) setCategoria(nombres[0]);
+        setCategoria((prev) => (nombres.includes(prev) ? prev : nombres[0]));
       }
     }
 
     if (brds) {
       const listaMarcas = brds.map((b: { nombre: string }) => b.nombre);
       setMarcas(listaMarcas);
-      if (marcaProducto && !listaMarcas.includes(marcaProducto)) {
-        setMarcaProducto('');
-      }
+      setMarcaProducto((prev) =>
+        prev && !listaMarcas.includes(prev) ? '' : prev
+      );
     }
     if (cfg) {
       setConfig({
@@ -573,11 +590,11 @@ export function PanelAdminUnificado({
       });
     }
     setCargando(false);
-  }
+  }, []);
 
   useEffect(() => {
-    cargarCatalogoAdmin();
-  }, []);
+    void cargarCatalogoAdmin();
+  }, [cargarCatalogoAdmin]);
 
   function limpiarAvisos() {
     setError(null);
@@ -733,7 +750,9 @@ export function PanelAdminUnificado({
       return;
     }
 
-    const confirmado = window.confirm(`¿Seguro que deseas eliminar la categoría "${cat}"?`);
+    const confirmado = window.confirm(
+      `¿Seguro que deseas eliminar la categoría "${cat}"?`
+    );
     if (!confirmado) return;
 
     setEliminandoCategoria(cat);
@@ -938,9 +957,12 @@ export function PanelAdminUnificado({
     setEliminandoPedido(numeroOrden);
 
     try {
-      const res = await fetch(`/api/admin/pedidos/${encodeURIComponent(numeroOrden)}`, {
-        method: 'DELETE',
-      });
+      const res = await fetch(
+        `/api/admin/pedidos/${encodeURIComponent(numeroOrden)}`,
+        {
+          method: 'DELETE',
+        }
+      );
       const data = await res.json();
 
       if (!res.ok) {
@@ -948,7 +970,9 @@ export function PanelAdminUnificado({
         return;
       }
 
-      setListaPedidos((prev) => prev.filter((item) => item.numero_orden !== numeroOrden));
+      setListaPedidos((prev) =>
+        prev.filter((item) => item.numero_orden !== numeroOrden)
+      );
       setMensaje(`Pedido ${numeroOrden} eliminado de la base de datos.`);
       router.refresh();
     } catch {
@@ -966,10 +990,14 @@ export function PanelAdminUnificado({
     const precioNum = Number(precio);
     const promoNum = esPromocion ? Number(precioPromocion) : null;
     const usaTonosReal = usaTonosNuevo && tonosNuevos.length > 0;
-    const stockFinal = usaTonosReal ? stockTotalTonosNuevos : Math.max(0, Number(stock) || 0);
+    const stockFinal = usaTonosReal
+      ? stockTotalTonosNuevos
+      : Math.max(0, Number(stock) || 0);
 
     if (esPromocion && (!promoNum || promoNum <= 0 || promoNum >= precioNum)) {
-      setError('El precio de promoción debe ser mayor a 0 y menor al precio normal.');
+      setError(
+        'El precio de promoción debe ser mayor a 0 y menor al precio normal.'
+      );
       return;
     }
 
@@ -1031,7 +1059,9 @@ export function PanelAdminUnificado({
           .from('product_tones')
           .insert(filasParaInsertar);
         if (errTonos) {
-          throw new Error(`Producto creado, pero fallaron los tonos: ${errTonos.message}`);
+          throw new Error(
+            `Producto creado, pero fallaron los tonos: ${errTonos.message}`
+          );
         }
       }
 
@@ -1051,7 +1081,9 @@ export function PanelAdminUnificado({
       setMensaje(`Producto guardado con referencia única ${skuGenerado}.`);
       await cargarCatalogoAdmin();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Error al guardar el producto.');
+      setError(
+        err instanceof Error ? err.message : 'Error al guardar el producto.'
+      );
     } finally {
       setGuardandoProducto(false);
     }
@@ -1104,7 +1136,9 @@ export function PanelAdminUnificado({
     limpiarAvisos();
     const nombreLimpio = formEdit.nombre.trim();
     const precioNum = Number(formEdit.precio);
-    const promoNum = formEdit.es_promocion ? Number(formEdit.precio_promocion) : null;
+    const promoNum = formEdit.es_promocion
+      ? Number(formEdit.precio_promocion)
+      : null;
     const tieneTonosFinal = tonosEdit.length > 0;
     const stockFinal = tieneTonosFinal
       ? stockTotalTonosEdit
@@ -1122,8 +1156,13 @@ export function PanelAdminUnificado({
       setError('El stock no puede ser negativo.');
       return;
     }
-    if (formEdit.es_promocion && (!promoNum || promoNum <= 0 || promoNum >= precioNum)) {
-      setError('El precio de promoción debe ser mayor a 0 y menor al precio normal.');
+    if (
+      formEdit.es_promocion &&
+      (!promoNum || promoNum <= 0 || promoNum >= precioNum)
+    ) {
+      setError(
+        'El precio de promoción debe ser mayor a 0 y menor al precio normal.'
+      );
       return;
     }
 
@@ -1160,7 +1199,9 @@ export function PanelAdminUnificado({
           .delete()
           .in('id', tonosEliminadosIds);
         if (errDelT) {
-          throw new Error(`No se pudieron eliminar algunos tonos: ${errDelT.message}`);
+          throw new Error(
+            `No se pudieron eliminar algunos tonos: ${errDelT.message}`
+          );
         }
       }
 
@@ -1190,7 +1231,9 @@ export function PanelAdminUnificado({
             throw new Error(`Error actualizando tono: ${errUpdT.message}`);
           }
         } else {
-          const { error: errInsT } = await sb.from('product_tones').insert(payloadTono);
+          const { error: errInsT } = await sb
+            .from('product_tones')
+            .insert(payloadTono);
           if (errInsT) {
             throw new Error(`Error creando tono: ${errInsT.message}`);
           }
@@ -1260,7 +1303,9 @@ export function PanelAdminUnificado({
     const promoNum = promoActiva ? Number(promoValor) : null;
 
     if (promoActiva && (!promoNum || promoNum <= 0 || promoNum >= p.precio)) {
-      setError('El precio de promoción debe ser mayor a 0 y menor al precio normal.');
+      setError(
+        'El precio de promoción debe ser mayor a 0 y menor al precio normal.'
+      );
       return;
     }
 
@@ -1295,7 +1340,10 @@ export function PanelAdminUnificado({
     const { error: errCfg } = await sb.from('configuracion_tienda').upsert({
       id: 1,
       ...config,
-      cinta_velocidad: Math.max(10, Math.min(80, Number(config.cinta_velocidad) || 28)),
+      cinta_velocidad: Math.max(
+        10,
+        Math.min(80, Number(config.cinta_velocidad) || 28)
+      ),
       actualizado_en: new Date().toISOString(),
     });
 
@@ -1304,7 +1352,9 @@ export function PanelAdminUnificado({
       setError(`No se pudo guardar la configuración: ${errCfg.message}`);
       return;
     }
-    setMensaje('Texto principal, cinta de contactos y propaganda actualizados en la tienda.');
+    setMensaje(
+      'Texto principal, cinta de contactos y propaganda actualizados en la tienda.'
+    );
   }
 
   const inputClass =
@@ -1314,13 +1364,18 @@ export function PanelAdminUnificado({
     filtroPedidos === 'PENDIENTE_PAGO' ? pedidosPendientes : pedidosPagados;
 
   function renderEditorTonos(esEdicion: boolean, lista: TonoBorrador[]) {
+    const fotoPrincipal = esEdicion
+      ? previewImagenEdit ?? formEdit.imagen_url
+      : previewImagen;
+
     return (
       <div className="space-y-3 rounded-2xl border border-[#D5BEA5] bg-[#F5EFE8] p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <p className="text-sm font-semibold">Tonos y stock por tono</p>
             <p className="text-[11px] opacity-75">
-              Cada tono se muestra como un círculo en la tienda con su propio stock y foto opcional.
+              Cada tono se muestra como un círculo en la tienda con su propio stock y foto
+              opcional. Puedes elegir el color con la lupa directamente sobre la foto.
             </p>
           </div>
           <button
@@ -1338,79 +1393,122 @@ export function PanelAdminUnificado({
           </p>
         ) : (
           <div className="space-y-3">
-            {lista.map((t, idx) => (
-              <div
-                key={t.localId}
-                className="grid grid-cols-1 gap-3 rounded-xl border border-[#D5BEA5] bg-white p-3 sm:grid-cols-12 sm:items-center"
-              >
-                <div className="flex items-center gap-2.5 sm:col-span-2">
-                  <input
-                    type="color"
-                    value={t.color_hex}
-                    onChange={(e) =>
-                      actualizarFilaTono(esEdicion, t.localId, { color_hex: e.target.value })
-                    }
-                    title="Color del círculo"
-                    className="h-9 w-9 shrink-0 cursor-pointer overflow-hidden rounded-full border border-[#B89274] bg-transparent p-0"
-                  />
-                  <span className="text-[11px] font-medium opacity-75">#{idx + 1}</span>
-                </div>
+            {lista.map((t, idx) => {
+              const fotoTono = t.preview ?? t.imagen_url;
+              const fotoParaLupa = fotoTono ?? fotoPrincipal;
+              const usaFotoPrincipal = !fotoTono && Boolean(fotoPrincipal);
 
-                <div className="sm:col-span-3">
-                  <label className="mb-0.5 block text-[11px] font-medium">
-                    Nombre (opcional)
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="Ej: Durazno, 01 Claro..."
-                    value={t.nombre}
-                    onChange={(e) =>
-                      actualizarFilaTono(esEdicion, t.localId, { nombre: e.target.value })
-                    }
-                    className={inputClass}
-                  />
-                </div>
+              return (
+                <div
+                  key={t.localId}
+                  className="grid grid-cols-1 gap-3 rounded-xl border border-[#D5BEA5] bg-white p-3 sm:grid-cols-12 sm:items-center"
+                >
+                  <div className="flex items-center gap-2.5 sm:col-span-2">
+                    <input
+                      type="color"
+                      value={t.color_hex}
+                      onChange={(e) =>
+                        actualizarFilaTono(esEdicion, t.localId, {
+                          color_hex: e.target.value.toUpperCase(),
+                        })
+                      }
+                      title="Color del círculo"
+                      className="h-9 w-9 shrink-0 cursor-pointer overflow-hidden rounded-full border border-[#B89274] bg-transparent p-0"
+                    />
+                    <div className="leading-tight">
+                      <span className="block text-[11px] font-medium opacity-75">
+                        #{idx + 1}
+                      </span>
+                      <span className="block font-mono text-[10px] opacity-70">
+                        {t.color_hex}
+                      </span>
+                    </div>
+                  </div>
 
-                <div className="sm:col-span-2">
-                  <label className="mb-0.5 block text-[11px] font-medium">
-                    Stock tono *
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={t.stock}
-                    onChange={(e) =>
-                      actualizarFilaTono(esEdicion, t.localId, { stock: e.target.value })
-                    }
-                    className={inputClass}
-                  />
-                </div>
+                  <div className="sm:col-span-3">
+                    <label className="mb-0.5 block text-[11px] font-medium">
+                      Nombre (opcional)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Ej: Durazno, 01 Claro..."
+                      value={t.nombre}
+                      onChange={(e) =>
+                        actualizarFilaTono(esEdicion, t.localId, {
+                          nombre: e.target.value,
+                        })
+                      }
+                      className={inputClass}
+                    />
+                  </div>
 
-                <div className="sm:col-span-4">
-                  <SelectorFotoDispositivo
-                    compacto
-                    label="Foto del tono (opcional)"
-                    urlActual={t.preview ?? t.imagen_url}
-                    onSeleccionar={(file) => seleccionarFotoTono(esEdicion, t.localId, file)}
-                    onLimpiar={() => limpiarFotoTono(esEdicion, t.localId)}
-                  />
-                </div>
+                  <div className="sm:col-span-2">
+                    <label className="mb-0.5 block text-[11px] font-medium">
+                      Stock tono *
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={t.stock}
+                      onChange={(e) =>
+                        actualizarFilaTono(esEdicion, t.localId, {
+                          stock: e.target.value,
+                        })
+                      }
+                      className={inputClass}
+                    />
+                  </div>
 
-                <div className="flex justify-end sm:col-span-1">
-                  <button
-                    type="button"
-                    onClick={() => eliminarFilaTono(esEdicion, t)}
-                    title="Quitar tono"
-                    className="rounded-full border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-bold text-red-700 hover:bg-red-100"
-                  >
-                    ✕
-                  </button>
+                  <div className="sm:col-span-4">
+                    <SelectorFotoDispositivo
+                      compacto
+                      label="Foto del tono (opcional)"
+                      urlActual={fotoTono}
+                      onSeleccionar={(file) =>
+                        seleccionarFotoTono(esEdicion, t.localId, file)
+                      }
+                      onLimpiar={() => limpiarFotoTono(esEdicion, t.localId)}
+                    />
+                  </div>
+
+                  <div className="flex justify-end sm:col-span-1">
+                    <button
+                      type="button"
+                      onClick={() => eliminarFilaTono(esEdicion, t)}
+                      title="Quitar tono"
+                      className="rounded-full border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-bold text-red-700 hover:bg-red-100"
+                    >
+                      ✕
+                    </button>
+                  </div>
+
+                  {fotoParaLupa && (
+                    <div className="sm:col-span-12">
+                      {usaFotoPrincipal && (
+                        <p className="mb-1 text-[11px] text-[#B28284]">
+                          Tomando referencia de la foto principal del producto (si subes una
+                          foto propia del tono, la lupa usará esa).
+                        </p>
+                      )}
+                      <SelectorColorFoto
+                        imagenUrl={fotoParaLupa}
+                        colorActual={t.color_hex}
+                        onElegirColor={(hex) =>
+                          actualizarFilaTono(esEdicion, t.localId, {
+                            color_hex: hex,
+                          })
+                        }
+                      />
+                    </div>
+                  )}
                 </div>
-              </div>
-            ))}
+              );
+            })}
             <p className="text-right text-xs font-medium">
               Stock total sumado entre tonos:{' '}
-              <strong>{esEdicion ? stockTotalTonosEdit : stockTotalTonosNuevos} und.</strong>
+              <strong>
+                {esEdicion ? stockTotalTonosEdit : stockTotalTonosNuevos} und.
+              </strong>
             </p>
           </div>
         )}
@@ -1528,7 +1626,8 @@ export function PanelAdminUnificado({
             <div>
               <h2 className="font-serif text-2xl">Gestión de Pedidos</h2>
               <p className="text-xs opacity-80">
-                Responde por WhatsApp al cliente, confirma los pagos recibidos o elimina pedidos
+                Responde por WhatsApp al cliente, confirma los pagos recibidos o elimina
+                pedidos
               </p>
             </div>
 
@@ -1594,14 +1693,19 @@ export function PanelAdminUnificado({
                     {p.customers?.cedula} · Cel: {p.customers?.telefono}
                   </p>
                   <p className="text-sm">
-                    <strong>Envío:</strong> {p.customers?.direccion}, {p.customers?.ciudad},{' '}
-                    {p.customers?.departamento} · {p.customers?.email}
+                    <strong>Envío:</strong> {p.customers?.direccion},{' '}
+                    {p.customers?.ciudad}, {p.customers?.departamento} ·{' '}
+                    {p.customers?.email}
                   </p>
 
                   <ul className="mt-3 space-y-1 rounded-xl bg-[#F5EFE8] p-3 text-sm">
                     {p.order_items.map((i, idx) => (
-                      <li key={`${i.sku_referencia}-${i.tono_nombre ?? 'base'}-${idx}`}>
-                        {i.cantidad} x {i.nombre_producto} (Ref. {i.sku_referencia})
+                      <li
+                        key={`${i.sku_referencia}-${i.tono_nombre ?? 'base'}-${idx}`}
+                      >
+                        {i.cantidad} x {i.nombre_producto}
+                        {i.tono_nombre ? ` — Tono: ${i.tono_nombre}` : ''} (Ref.{' '}
+                        {i.sku_referencia})
                       </li>
                     ))}
                   </ul>
@@ -1670,23 +1774,29 @@ export function PanelAdminUnificado({
           {/* Bloque 1: Categorías con imagen, grupo y orden */}
           <div className="space-y-4 rounded-3xl bg-[#EAE0D5] p-6">
             <div>
-              <h2 className="font-serif text-2xl">1. Categorías con Imagen (Carrusel Animado)</h2>
+              <h2 className="font-serif text-2xl">
+                1. Categorías con Imagen (Carrusel Animado)
+              </h2>
               <p className="mt-1 text-xs opacity-80">
-                Sube una foto desde tu dispositivo para cada categoría (Bases, Gloss, Paletas, etc.) y
-                asígnala a su línea (Makeup, Skincare o Beauty).
+                Sube una foto desde tu dispositivo para cada categoría (Bases, Gloss,
+                Paletas, etc.) y asígnala a su línea (Makeup, Skincare o Beauty).
               </p>
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {categoriasInfo.map((cat) => {
-                const conteo = productos.filter((p) => p.categoria === cat.nombre).length;
+                const conteo = productos.filter(
+                  (p) => p.categoria === cat.nombre
+                ).length;
                 const enEdicion = editandoCatNombre === cat.nombre;
 
                 return (
                   <div
                     key={cat.nombre}
                     className={`flex items-center justify-between gap-2 rounded-2xl border bg-white p-3 ${
-                      enEdicion ? 'border-[#96644B] ring-1 ring-[#96644B]/30' : 'border-[#D5BEA5]'
+                      enEdicion
+                        ? 'border-[#96644B] ring-1 ring-[#96644B]/30'
+                        : 'border-[#D5BEA5]'
                     }`}
                   >
                     <div className="flex min-w-0 items-center gap-2.5">
@@ -1740,7 +1850,9 @@ export function PanelAdminUnificado({
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
-                    <label className="mb-1 block text-xs font-medium">Línea / Grupo</label>
+                    <label className="mb-1 block text-xs font-medium">
+                      Línea / Grupo
+                    </label>
                     <input
                       list="lista-grupos-cat"
                       value={editGrupoCat}
@@ -1750,7 +1862,9 @@ export function PanelAdminUnificado({
                     />
                   </div>
                   <div>
-                    <label className="mb-1 block text-xs font-medium">Orden en el carrusel</label>
+                    <label className="mb-1 block text-xs font-medium">
+                      Orden en el carrusel
+                    </label>
                     <input
                       type="number"
                       value={editOrdenCat}
@@ -1807,7 +1921,9 @@ export function PanelAdminUnificado({
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium">Línea / Grupo</label>
+                  <label className="mb-1 block text-xs font-medium">
+                    Línea / Grupo
+                  </label>
                   <input
                     list="lista-grupos-cat"
                     value={nuevoGrupoCat}
@@ -1850,10 +1966,12 @@ export function PanelAdminUnificado({
           <div className="rounded-3xl bg-[#EAE0D5] p-6">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="font-serif text-2xl">2. Marcas de Productos (Opcional)</h2>
+                <h2 className="font-serif text-2xl">
+                  2. Marcas de Productos (Opcional)
+                </h2>
                 <p className="mt-1 text-xs opacity-80">
-                  Activa esta opción si manejas varias marcas; si manejas una sola marca puedes
-                  mantenerla desactivada.
+                  Activa esta opción si manejas varias marcas; si manejas una sola marca
+                  puedes mantenerla desactivada.
                 </p>
               </div>
 
@@ -1877,7 +1995,9 @@ export function PanelAdminUnificado({
 
             <div className="mt-4 flex flex-wrap gap-2">
               {marcas.length === 0 ? (
-                <span className="text-xs opacity-75">Aún no has agregado marcas.</span>
+                <span className="text-xs opacity-75">
+                  Aún no has agregado marcas.
+                </span>
               ) : (
                 marcas.map((m) => {
                   const conteo = productos.filter((p) => p.marca === m).length;
@@ -1929,7 +2049,10 @@ export function PanelAdminUnificado({
               </span>
             </div>
 
-            <form onSubmit={crearProducto} className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <form
+              onSubmit={crearProducto}
+              className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2"
+            >
               <div>
                 <label className="mb-1 block text-xs font-medium">Categoría *</label>
                 <select
@@ -1946,7 +2069,9 @@ export function PanelAdminUnificado({
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-medium">Marca (opcional)</label>
+                <label className="mb-1 block text-xs font-medium">
+                  Marca (opcional)
+                </label>
                 <select
                   value={marcaProducto}
                   onChange={(e) => setMarcaProducto(e.target.value)}
@@ -1973,7 +2098,9 @@ export function PanelAdminUnificado({
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-medium">Nombre del producto *</label>
+                <label className="mb-1 block text-xs font-medium">
+                  Nombre del producto *
+                </label>
                 <input
                   required
                   placeholder="Ej: Rubor Líquido Peach Glow"
@@ -1984,7 +2111,9 @@ export function PanelAdminUnificado({
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-medium">Precio normal (COP) *</label>
+                <label className="mb-1 block text-xs font-medium">
+                  Precio normal (COP) *
+                </label>
                 <input
                   required
                   type="number"
@@ -2072,7 +2201,9 @@ export function PanelAdminUnificado({
               </div>
 
               <div className="sm:col-span-2">
-                <label className="mb-1 block text-xs font-medium">Descripción (opcional)</label>
+                <label className="mb-1 block text-xs font-medium">
+                  Descripción (opcional)
+                </label>
                 <textarea
                   rows={2}
                   placeholder="Detalles del producto..."
@@ -2197,7 +2328,9 @@ export function PanelAdminUnificado({
                     {editandoId === p.id && (
                       <div className="grid grid-cols-1 gap-3 rounded-2xl bg-[#F5EFE8] p-4 sm:grid-cols-2">
                         <div>
-                          <label className="mb-1 block text-xs font-medium">Nombre</label>
+                          <label className="mb-1 block text-xs font-medium">
+                            Nombre
+                          </label>
                           <input
                             value={formEdit.nombre}
                             onChange={(e) =>
@@ -2208,7 +2341,9 @@ export function PanelAdminUnificado({
                         </div>
 
                         <div>
-                          <label className="mb-1 block text-xs font-medium">Categoría</label>
+                          <label className="mb-1 block text-xs font-medium">
+                            Categoría
+                          </label>
                           <select
                             value={formEdit.categoria}
                             onChange={(e) =>
@@ -2225,7 +2360,9 @@ export function PanelAdminUnificado({
                         </div>
 
                         <div>
-                          <label className="mb-1 block text-xs font-medium">Marca (opcional)</label>
+                          <label className="mb-1 block text-xs font-medium">
+                            Marca (opcional)
+                          </label>
                           <select
                             value={formEdit.marca}
                             onChange={(e) =>
@@ -2276,7 +2413,9 @@ export function PanelAdminUnificado({
                               setFormEdit({ ...formEdit, stock: e.target.value })
                             }
                             className={`${inputClass} ${
-                              tonosEdit.length > 0 ? 'cursor-not-allowed bg-[#EAE0D5]' : ''
+                              tonosEdit.length > 0
+                                ? 'cursor-not-allowed bg-[#EAE0D5]'
+                                : ''
                             }`}
                           />
                         </div>
@@ -2300,7 +2439,10 @@ export function PanelAdminUnificado({
                               type="checkbox"
                               checked={formEdit.es_promocion}
                               onChange={(e) =>
-                                setFormEdit({ ...formEdit, es_promocion: e.target.checked })
+                                setFormEdit({
+                                  ...formEdit,
+                                  es_promocion: e.target.checked,
+                                })
                               }
                             />
                             Producto en promoción (etiqueta animada)
@@ -2312,7 +2454,10 @@ export function PanelAdminUnificado({
                               placeholder={`Menor a ${formEdit.precio || p.precio}`}
                               value={formEdit.precio_promocion}
                               onChange={(e) =>
-                                setFormEdit({ ...formEdit, precio_promocion: e.target.value })
+                                setFormEdit({
+                                  ...formEdit,
+                                  precio_promocion: e.target.value,
+                                })
                               }
                               className={`${inputClass} mt-2`}
                             />
@@ -2320,12 +2465,17 @@ export function PanelAdminUnificado({
                         </div>
 
                         <div className="sm:col-span-2">
-                          <label className="mb-1 block text-xs font-medium">Descripción</label>
+                          <label className="mb-1 block text-xs font-medium">
+                            Descripción
+                          </label>
                           <textarea
                             rows={2}
                             value={formEdit.descripcion}
                             onChange={(e) =>
-                              setFormEdit({ ...formEdit, descripcion: e.target.value })
+                              setFormEdit({
+                                ...formEdit,
+                                descripcion: e.target.value,
+                              })
                             }
                             className={inputClass}
                           />
@@ -2338,7 +2488,9 @@ export function PanelAdminUnificado({
                             onClick={() => guardarEdicion(p)}
                             className="rounded-full bg-[#96644B] px-5 py-2 text-xs font-medium text-white hover:bg-[#B89274] disabled:opacity-50"
                           >
-                            {guardandoEdicion ? 'Subiendo y guardando...' : 'Guardar cambios'}
+                            {guardandoEdicion
+                              ? 'Subiendo y guardando...'
+                              : 'Guardar cambios'}
                           </button>
                           <button
                             type="button"
@@ -2367,21 +2519,24 @@ export function PanelAdminUnificado({
                 1. Promociones Activas en la Tienda ({productosEnPromo.length})
               </h2>
               <p className="text-xs opacity-80">
-                Vista rápida de los productos que actualmente tienen etiqueta animada de descuento
+                Vista rápida de los productos que actualmente tienen etiqueta animada de
+                descuento
               </p>
             </div>
 
             {productosEnPromo.length === 0 ? (
               <p className="mt-3 rounded-2xl bg-[#F5EFE8] p-4 text-xs">
-                No hay promociones activas en este momento. Selecciona una categoría abajo para
-                activar una oferta.
+                No hay promociones activas en este momento. Selecciona una categoría
+                abajo para activar una oferta.
               </p>
             ) : (
               <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
                 {productosEnPromo.map((p) => {
                   const descuento =
                     p.precio > 0 && p.precio_promocion
-                      ? Math.round(((p.precio - p.precio_promocion) / p.precio) * 100)
+                      ? Math.round(
+                          ((p.precio - p.precio_promocion) / p.precio) * 100
+                        )
                       : 0;
                   return (
                     <div
@@ -2396,11 +2551,15 @@ export function PanelAdminUnificado({
                           <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-medium">
                             {p.categoria}
                           </span>
-                          <span className="text-[11px] opacity-70">{p.sku_referencia}</span>
+                          <span className="text-[11px] opacity-70">
+                            {p.sku_referencia}
+                          </span>
                         </div>
                         <p className="mt-1 text-sm font-semibold">{p.nombre}</p>
                         <p className="text-xs">
-                          <span className="line-through opacity-60">{cop(p.precio)}</span>{' '}
+                          <span className="line-through opacity-60">
+                            {cop(p.precio)}
+                          </span>{' '}
                           <strong>{cop(Number(p.precio_promocion))}</strong>
                         </p>
                       </div>
@@ -2429,10 +2588,12 @@ export function PanelAdminUnificado({
 
           <div className="space-y-4">
             <div>
-              <h2 className="font-serif text-2xl">2. Activar Promoción por Categoría</h2>
+              <h2 className="font-serif text-2xl">
+                2. Activar Promoción por Categoría
+              </h2>
               <p className="text-xs opacity-80">
-                Filtra por categoría para ubicar rápidamente el producto y configurar su precio de
-                oferta
+                Filtra por categoría para ubicar rápidamente el producto y configurar su
+                precio de oferta
               </p>
             </div>
 
@@ -2452,7 +2613,10 @@ export function PanelAdminUnificado({
               {categorias.map((cat) => {
                 const totalCat = productos.filter((p) => p.categoria === cat).length;
                 const promosCat = productos.filter(
-                  (p) => p.categoria === cat && p.es_promocion && p.precio_promocion !== null
+                  (p) =>
+                    p.categoria === cat &&
+                    p.es_promocion &&
+                    p.precio_promocion !== null
                 ).length;
 
                 return (
@@ -2476,11 +2640,15 @@ export function PanelAdminUnificado({
             {categoriasParaPromociones.map((catGrupo) => {
               const itemsCat = productos.filter((p) => p.categoria === catGrupo);
               return (
-                <div key={catGrupo} className="space-y-3 rounded-3xl bg-[#EAE0D5]/70 p-5">
+                <div
+                  key={catGrupo}
+                  className="space-y-3 rounded-3xl bg-[#EAE0D5]/70 p-5"
+                >
                   <div className="flex items-center justify-between border-b border-[#D5BEA5] pb-2">
                     <h3 className="font-serif text-xl">{catGrupo}</h3>
                     <span className="text-xs opacity-75">
-                      {itemsCat.length} {itemsCat.length === 1 ? 'producto' : 'productos'}
+                      {itemsCat.length}{' '}
+                      {itemsCat.length === 1 ? 'producto' : 'productos'}
                     </span>
                   </div>
 
@@ -2490,7 +2658,10 @@ export function PanelAdminUnificado({
                     </p>
                   ) : (
                     itemsCat.map((p) => (
-                      <article key={p.id} className="space-y-3 rounded-2xl bg-[#EAE0D5] p-4">
+                      <article
+                        key={p.id}
+                        className="space-y-3 rounded-2xl bg-[#EAE0D5] p-4"
+                      >
                         <div className="flex flex-wrap items-center justify-between gap-3">
                           <div>
                             <div className="flex flex-wrap items-center gap-2">
@@ -2522,7 +2693,9 @@ export function PanelAdminUnificado({
                                 setPromoProdId(p.id);
                                 setPromoActiva(p.es_promocion);
                                 setPromoValor(
-                                  p.precio_promocion ? String(p.precio_promocion) : ''
+                                  p.precio_promocion
+                                    ? String(p.precio_promocion)
+                                    : ''
                                 );
                               }
                             }}
@@ -2580,7 +2753,9 @@ export function PanelAdminUnificado({
       {/* ==================== PESTAÑA 4: PORTADA Y PUBLICIDAD ==================== */}
       {pestana === 'publicidad' && (
         <section className="rounded-3xl bg-[#EAE0D5] p-6">
-          <h2 className="font-serif text-2xl">Textos de Portada, Contactos y Propaganda</h2>
+          <h2 className="font-serif text-2xl">
+            Textos de Portada, Contactos y Propaganda
+          </h2>
           <p className="mt-1 text-xs opacity-80">
             Edita los textos principales que ven tus clientes al abrir la tienda.
           </p>
@@ -2593,7 +2768,9 @@ export function PanelAdminUnificado({
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-xs">Etiqueta superior pequeña</label>
+                  <label className="mb-1 block text-xs">
+                    Etiqueta superior pequeña
+                  </label>
                   <input
                     value={config.hero_etiqueta}
                     onChange={(e) =>
@@ -2605,7 +2782,9 @@ export function PanelAdminUnificado({
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-xs">Texto del botón principal</label>
+                  <label className="mb-1 block text-xs">
+                    Texto del botón principal
+                  </label>
                   <input
                     value={config.hero_boton_texto}
                     onChange={(e) =>
@@ -2617,17 +2796,23 @@ export function PanelAdminUnificado({
                 </div>
 
                 <div className="sm:col-span-2">
-                  <label className="mb-1 block text-xs">Título principal grande</label>
+                  <label className="mb-1 block text-xs">
+                    Título principal grande
+                  </label>
                   <input
                     value={config.hero_titulo}
-                    onChange={(e) => setConfig({ ...config, hero_titulo: e.target.value })}
+                    onChange={(e) =>
+                      setConfig({ ...config, hero_titulo: e.target.value })
+                    }
                     placeholder="Ej: Realza tu belleza natural con fórmulas seleccionadas"
                     className={inputClass}
                   />
                 </div>
 
                 <div className="sm:col-span-2">
-                  <label className="mb-1 block text-xs">Párrafo descriptivo</label>
+                  <label className="mb-1 block text-xs">
+                    Párrafo descriptivo
+                  </label>
                   <textarea
                     rows={2}
                     value={config.hero_subtitulo}
@@ -2649,7 +2834,9 @@ export function PanelAdminUnificado({
                   <input
                     type="checkbox"
                     checked={config.cinta_activa}
-                    onChange={(e) => setConfig({ ...config, cinta_activa: e.target.checked })}
+                    onChange={(e) =>
+                      setConfig({ ...config, cinta_activa: e.target.checked })
+                    }
                   />
                   Mostrar cinta
                 </label>
@@ -2659,7 +2846,9 @@ export function PanelAdminUnificado({
                 <label className="mb-1 block text-xs">Texto del letrero:</label>
                 <input
                   value={config.cinta_texto}
-                  onChange={(e) => setConfig({ ...config, cinta_texto: e.target.value })}
+                  onChange={(e) =>
+                    setConfig({ ...config, cinta_texto: e.target.value })
+                  }
                   className={inputClass}
                 />
               </div>
@@ -2674,7 +2863,10 @@ export function PanelAdminUnificado({
                   max={80}
                   value={config.cinta_velocidad}
                   onChange={(e) =>
-                    setConfig({ ...config, cinta_velocidad: Number(e.target.value) })
+                    setConfig({
+                      ...config,
+                      cinta_velocidad: Number(e.target.value),
+                    })
                   }
                   className={inputClass}
                 />
@@ -2691,7 +2883,10 @@ export function PanelAdminUnificado({
                     type="checkbox"
                     checked={config.propaganda_activa}
                     onChange={(e) =>
-                      setConfig({ ...config, propaganda_activa: e.target.checked })
+                      setConfig({
+                        ...config,
+                        propaganda_activa: e.target.checked,
+                      })
                     }
                   />
                   Mostrar propaganda
@@ -2700,11 +2895,16 @@ export function PanelAdminUnificado({
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-xs">Etiqueta corta (ej. NUEVO / PROMO)</label>
+                  <label className="mb-1 block text-xs">
+                    Etiqueta corta (ej. NUEVO / PROMO)
+                  </label>
                   <input
                     value={config.propaganda_etiqueta}
                     onChange={(e) =>
-                      setConfig({ ...config, propaganda_etiqueta: e.target.value })
+                      setConfig({
+                        ...config,
+                        propaganda_etiqueta: e.target.value,
+                      })
                     }
                     className={inputClass}
                   />
@@ -2714,17 +2914,25 @@ export function PanelAdminUnificado({
                   <input
                     value={config.propaganda_titulo}
                     onChange={(e) =>
-                      setConfig({ ...config, propaganda_titulo: e.target.value })
+                      setConfig({
+                        ...config,
+                        propaganda_titulo: e.target.value,
+                      })
                     }
                     className={inputClass}
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="mb-1 block text-xs">Subtítulo o detalle adicional</label>
+                  <label className="mb-1 block text-xs">
+                    Subtítulo o detalle adicional
+                  </label>
                   <input
                     value={config.propaganda_subtitulo}
                     onChange={(e) =>
-                      setConfig({ ...config, propaganda_subtitulo: e.target.value })
+                      setConfig({
+                        ...config,
+                        propaganda_subtitulo: e.target.value,
+                      })
                     }
                     className={inputClass}
                   />
