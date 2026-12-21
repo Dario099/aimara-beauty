@@ -1,6 +1,14 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+import { ModalDetalleProducto } from '@/components/tienda/ModalDetalleProducto';
 import { createClient } from '@supabase/supabase-js';
 import {
   useCarrito,
@@ -148,8 +156,8 @@ function RevelarAlBajar({
       typeof window !== 'undefined' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches
     ) {
-      setVisible(true);
-      return;
+      const id = requestAnimationFrame(() => setVisible(true));
+      return () => cancelAnimationFrame(id);
     }
 
     const observer = new IntersectionObserver(
@@ -196,22 +204,29 @@ function CarruselCategorias({
   const [indiceCentrado, setIndiceCentrado] = useState(0);
   const [pausado, setPausado] = useState(false);
 
-  function centrarIndice(idx: number) {
+  const claveCategorias = useMemo(
+    () => categorias.map((c) => c.nombre).join('|'),
+    [categorias]
+  );
+
+  const centrarIndice = useCallback((idx: number) => {
     const track = trackRef.current;
     const card = itemRefs.current[idx];
     if (!track || !card) return;
     const targetLeft = card.offsetLeft - (track.clientWidth - card.clientWidth) / 2;
     track.scrollTo({ left: Math.max(0, targetLeft), behavior: 'smooth' });
-  }
+  }, []);
 
   // Reiniciar al cambiar el grupo superior
   useEffect(() => {
-    setIndiceCentrado(0);
-    if (trackRef.current && categorias.length > 0) {
-      const t = setTimeout(() => centrarIndice(0), 60);
-      return () => clearTimeout(t);
-    }
-  }, [categorias.map((c) => c.nombre).join('|')]);
+    const t = setTimeout(() => {
+      setIndiceCentrado(0);
+      if (trackRef.current && categorias.length > 0) {
+        centrarIndice(0);
+      }
+    }, 60);
+    return () => clearTimeout(t);
+  }, [claveCategorias, categorias.length, centrarIndice]);
 
   // Avance automático cuando no hay mouse encima ni toque activo
   useEffect(() => {
@@ -232,7 +247,7 @@ function CarruselCategorias({
     }, 2800);
 
     return () => clearInterval(id);
-  }, [pausado, categorias.length]);
+  }, [pausado, categorias.length, centrarIndice]);
 
   useEffect(() => {
     return () => {
@@ -447,6 +462,7 @@ function TarjetaProducto({
   mostrarMarca,
   agregando,
   onAgregar,
+  onVerDetalle,
 }: {
   p: ProductoPublico;
   grupoCategoria: string | null;
@@ -454,6 +470,7 @@ function TarjetaProducto({
   mostrarMarca: boolean;
   agregando: boolean;
   onAgregar: (producto: ProductoPublico, tono: TonoPublico | null) => void;
+  onVerDetalle: (producto: ProductoPublico) => void;
 }) {
   const tienePromo = p.es_promocion && p.precio_promocion !== null;
   const precioFinal = tienePromo ? Number(p.precio_promocion) : Number(p.precio);
@@ -605,7 +622,8 @@ function TarjetaProducto({
                   src={slide.imagen_url}
                   alt={p.nombre}
                   decoding="async"
-                  className={`absolute inset-0 h-full w-full object-cover object-center transition-all duration-500 ease-out will-change-transform ${
+                  onClick={() => onVerDetalle(p)}
+                  className={`absolute inset-0 h-full w-full cursor-zoom-in object-cover object-center transition-all duration-500 ease-out will-change-transform ${
                     activo
                       ? 'z-[1] scale-100 opacity-100'
                       : 'pointer-events-none z-0 scale-[1.03] opacity-0'
@@ -619,7 +637,10 @@ function TarjetaProducto({
                 <button
                   type="button"
                   aria-label="Imagen anterior"
-                  onClick={() => irASlide(slideIdx - 1)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    irASlide(slideIdx - 1);
+                  }}
                   className="absolute left-2 top-1/2 z-20 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full bg-white/85 text-[#96644B] shadow-sm backdrop-blur-xs transition hover:bg-white sm:h-8 sm:w-8"
                 >
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" className="h-4 w-4">
@@ -629,7 +650,10 @@ function TarjetaProducto({
                 <button
                   type="button"
                   aria-label="Siguiente imagen"
-                  onClick={() => irASlide(slideIdx + 1)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    irASlide(slideIdx + 1);
+                  }}
                   className="absolute right-2 top-1/2 z-20 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full bg-white/85 text-[#96644B] shadow-sm backdrop-blur-xs transition hover:bg-white sm:h-8 sm:w-8"
                 >
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" className="h-4 w-4">
@@ -643,7 +667,10 @@ function TarjetaProducto({
                       key={s.key}
                       type="button"
                       aria-label={`Ver imagen ${i + 1}`}
-                      onClick={() => irASlide(i)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        irASlide(i);
+                      }}
                       className={`h-1.5 rounded-full transition-all duration-300 ${
                         i === slideIdx ? 'w-4 bg-white' : 'w-1.5 bg-white/60 hover:bg-white'
                       }`}
@@ -654,7 +681,10 @@ function TarjetaProducto({
             )}
           </>
         ) : (
-          <div className="flex h-full w-full flex-col items-center justify-center p-3 text-center sm:p-4">
+          <div
+            onClick={() => onVerDetalle(p)}
+            className="flex h-full w-full cursor-pointer flex-col items-center justify-center p-3 text-center sm:p-4"
+          >
             <span className="font-serif text-base tracking-[0.18em] text-[#B89274] sm:text-xl sm:tracking-[0.2em]">
               AIMARA
             </span>
@@ -697,7 +727,10 @@ function TarjetaProducto({
             <span className="ml-auto opacity-75">{p.sku_referencia}</span>
           </div>
 
-          <h2 className="mt-1.5 font-serif text-base leading-snug text-[#96644B] sm:mt-2 sm:text-xl">
+          <h2
+            onClick={() => onVerDetalle(p)}
+            className="mt-1.5 cursor-pointer font-serif text-base leading-snug text-[#96644B] transition hover:opacity-80 sm:mt-2 sm:text-xl"
+          >
             {p.nombre}
           </h2>
           {p.descripcion && (
@@ -705,6 +738,13 @@ function TarjetaProducto({
               {p.descripcion}
             </p>
           )}
+          <button
+            type="button"
+            onClick={() => onVerDetalle(p)}
+            className="mt-1.5 font-sans text-[11px] font-medium text-[#B28284] underline underline-offset-2 transition hover:text-[#96644B]"
+          >
+            {p.descripcion ? 'Ver descripción y zoom' : 'Ver detalle y zoom'}
+          </button>
 
           {tieneTonos && (
             <div className="mt-3 sm:mt-4">
@@ -832,6 +872,7 @@ export default function TiendaAimaraBeauty() {
     marcas_activas: false,
   });
 
+  const [productoDetalle, setProductoDetalle] = useState<ProductoPublico | null>(null);
   const [carritoAbierto, setCarritoAbierto] = useState(false);
   const [pasoCheckout, setPasoCheckout] = useState<'carrito' | 'datos'>('carrito');
   const [avisoStock, setAvisoStock] = useState<string | null>(null);
@@ -928,7 +969,9 @@ export default function TiendaAimaraBeauty() {
             }))
           );
         } else if (prods && prods.length > 0) {
-          const unicas = Array.from(new Set(prods.map((p: ProductoPublico) => p.categoria)));
+          const unicas = Array.from(
+            new Set((prods as ProductoPublico[]).map((p) => p.categoria))
+          );
           setCategoriasInfo(
             unicas.map((n, idx) => ({
               nombre: n,
@@ -945,8 +988,8 @@ export default function TiendaAimaraBeauty() {
       } else if (prods && prods.length > 0) {
         const marcasUnicas = Array.from(
           new Set(
-            prods
-              .map((p: ProductoPublico) => p.marca)
+            (prods as ProductoPublico[])
+              .map((p) => p.marca)
               .filter((m): m is string => Boolean(m && m.trim()))
           )
         );
@@ -1094,7 +1137,10 @@ export default function TiendaAimaraBeauty() {
     : 0;
   const { subtotal, ahorro } = mounted ? resumen(items) : { subtotal: 0, ahorro: 0 };
 
-  async function ejecutarAgregar(p: ProductoPublico, tono: TonoPublico | null) {
+  async function ejecutarAgregar(
+    p: ProductoPublico,
+    tono: TonoPublico | null
+  ): Promise<boolean> {
     setAvisoStock(null);
     setAgregandoSku(p.sku_referencia);
     try {
@@ -1112,20 +1158,25 @@ export default function TiendaAimaraBeauty() {
 
       if (!resultado.ok) {
         setAvisoStock(resultado.mensaje || MENSAJE_TOPE);
+        return false;
       } else {
         setCarritoAbierto(true);
         setPasoCheckout('carrito');
+        return true;
       }
     } finally {
       setAgregandoSku(null);
     }
   }
 
-  async function manejarAgregar(p: ProductoPublico, tono: TonoPublico | null) {
+  async function manejarAgregar(
+    p: ProductoPublico,
+    tono: TonoPublico | null
+  ): Promise<boolean> {
     const tonosP = tonosPorProducto[p.id] ?? [];
     if (tonosP.length > 0 && !tono) {
       setAvisoStock('Selecciona un tono disponible antes de agregar.');
-      return;
+      return false;
     }
 
     if (tono) {
@@ -1138,11 +1189,11 @@ export default function TiendaAimaraBeauty() {
           tono,
           cantidadActual: existente.cantidad,
         });
-        return;
+        return true;
       }
     }
 
-    await ejecutarAgregar(p, tono);
+    return await ejecutarAgregar(p, tono);
   }
 
   async function manejarCambioCantidad(clave: string, nuevaCantidad: number) {
@@ -1310,7 +1361,7 @@ export default function TiendaAimaraBeauty() {
 
       {/* Aviso flotante de inventario / errores reales */}
       {avisoStock && (
-        <div className="fixed bottom-5 left-1/2 z-50 max-w-[92vw] -translate-x-1/2 rounded-2xl bg-[#96644B] px-5 py-3 text-center font-sans text-xs text-white shadow-lg sm:rounded-full sm:text-sm">
+        <div className="fixed bottom-5 left-1/2 z-[60] max-w-[92vw] -translate-x-1/2 rounded-2xl bg-[#96644B] px-5 py-3 text-center font-sans text-xs text-white shadow-lg sm:rounded-full sm:text-sm">
           {avisoStock}
         </div>
       )}
@@ -1319,7 +1370,7 @@ export default function TiendaAimaraBeauty() {
       {confirmacionRepetir && (
         <div
           onClick={() => setConfirmacionRepetir(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[55] flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -1576,6 +1627,7 @@ export default function TiendaAimaraBeauty() {
                       }
                       agregando={agregandoSku === p.sku_referencia}
                       onAgregar={manejarAgregar}
+                      onVerDetalle={(prod) => setProductoDetalle(prod)}
                     />
                   </RevelarAlBajar>
                 ))}
@@ -1855,6 +1907,29 @@ export default function TiendaAimaraBeauty() {
             )}
           </div>
         </div>
+      )}
+
+      {/* Modal aparte con zoom y descripción completa del producto */}
+      {productoDetalle && (
+        <ModalDetalleProducto
+          producto={productoDetalle}
+          etiquetaCategoria={obtenerEtiquetaCategoria(
+            productoDetalle.categoria,
+            mapaGrupoPorCategoria.get(productoDetalle.categoria) ?? null
+          )}
+          tonos={tonosPorProducto[productoDetalle.id] ?? []}
+          mostrarMarca={
+            configCargada && publicidad.marcas_activas && Boolean(productoDetalle.marca)
+          }
+          agregando={agregandoSku === productoDetalle.sku_referencia}
+          onCerrar={() => setProductoDetalle(null)}
+          onAgregar={async (prod, tono) => {
+            const ok = await manejarAgregar(prod, tono);
+            if (ok) {
+              setProductoDetalle(null);
+            }
+          }}
+        />
       )}
 
       {/* Pie de página */}
